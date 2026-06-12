@@ -82,7 +82,7 @@ The CLI example name is  **`gagent2`**
 the name must not overlap with standard tooling for example `agent` would duplicate cursors name.
 
 ```
-gagent2 [-h] {spawn,send,list,kill,close,usage} ...
+gagent2 [-h] {spawn,send,list,kill,close,usage,watch,setup} ...
   Spawn + manage Claude agent sessions in git worktrees + tmux.
 ```
 
@@ -240,7 +240,7 @@ composed result.
 - MUST keep arguments (example: role prompts) under the tmux command-arg length limit (example: a 16KB prompt could break spawn via tmux "command too long"); deliver the prompt by file path, not argv.
 - SHOULD allow runtimes to be added through config only(examples: opencode,claude,cursor)
 - MUST require a runtime to be TUI-in-tmux compatible (`gagent2 send` paste-inject + `tmux capture-pane`); forbid ACP / headless / WebSocket transports that route I/O off the pane. MCP servers consumed by a TUI runtime are allowed. 
-- SHOULD et claude code example build argv `claude --dangerously-skip-permissions --disallowedTools AskUserQuestion --settings <fleet-settings> --name <role>-<slug> --append-system-prompt-file <path> <first_turn>` (+ `--model`). 
+- SHOULD set claude code example build argv `claude --dangerously-skip-permissions --disallowedTools AskUserQuestion --settings <fleet-settings> --name <role>-<slug> --append-system-prompt-file <path> <first_turn>` (+ `--model`). 
 - claude-code: MUST disable `AskUserQuestion` so an unattended pane never stalls on a dialog. 
 - claude-code: SHOULD recommend args in examples/config to disable unneeded MCP plugins(example:playwright) that could cause cause unneeded memory pressure.
 - claude-code: SHOULD inject `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` so cross-pane capture cannot misread ghost-text as a directive. 
@@ -255,7 +255,7 @@ composed result.
 - SHOULD add the worktree with `git worktree add --detach <resolved-sha>`, never retargeting the shared main HEAD; resolve the ref then verify the worktree HEAD matches, raising on drift. 
 - SHOULD default the worktree to detached HEAD at the integration tip;
 - SHOULD FF-check mirror before worktree create
-- SHOULD protect the main checkout from agent git-writes:
+- SHOULD protect the main checkout from agent git-writes
 
 - SHOULD use one shared detached tmux session named based on city creating it lazily with a placeholder window 
 - SHOULD have optional config to reap default first window once a real agent starts.
