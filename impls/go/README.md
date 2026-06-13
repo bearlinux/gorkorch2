@@ -24,26 +24,26 @@ a transitive *test-only* dep of yaml.v3, not compiled into `gork`.
 
 ```bash
 go build -C impls/go -o gork .                      # native binary (Go has no separate native step)
-bash conformance/run.sh "$PWD/impls/go/gork"        # full suite 13/13
+bash conformance/run.sh "$PWD/impls/go/gork"        # full suite 20/20
 ```
 
-## Three-way scorecard (measured 2026-06-13)
+## Five-way scorecard (full surface + all gaps closed; measured 2026-06-13)
 
-| Metric | bash (full) | **go (full)** | java (full, native) |
-|---|---|---|---|
-| Deploy artifact | source tree | **3.96 MB binary** | 15.3 MB binary |
-| Runtime deps (beyond git/tmux) | `yq`, `bash≥4` | **none** | none |
-| Cold start, `gork list` p50 | ~4.7 ms | **~3.8 ms** | ~3.7 ms |
-| LOC | 765 | 1319 | ~1150 |
-| Build | none | **`go build` (fast)** | native-image (~23 s) |
-| Conformance | 13/13 | 13/13 | 13/13 |
+| Metric | bash | **go** | java (native) | kotlin (native) | python |
+|---|---|---|---|---|---|
+| Deploy artifact | source | **3.96 MB** | ~15 MB | ~15.7 MB | 8.5 MB frozen / source |
+| Runtime deps (beyond git/tmux) | `yq`,`bash≥4` | **none** | none | none | none (frozen) / py3+PyYAML |
+| Cold start, `gork list` p50 | ~4.7 ms | **~3.8 ms** | ~3.7 ms | ~3.7 ms | ~32/74 ms |
+| LOC (9 cmds + 3 adapters + gaps) | 829 | 1435 | 1147 | 750 | 885 |
+| Build | none | **`go build` (~2.2 s)** | native ~23–35 s | native ~28–30 s | none / ~5 s frozen |
+| Conformance | 20/20 | 20/20 | 20/20 | 20/20 | 20/20 |
 
 ### Why Go is the production recommendation
 
 - **Smallest self-contained binary** (3.96 MB) needing nothing but git/tmux — the
-  cleanest deploy of the three.
+  cleanest deploy of the five.
 - **Fastest, simplest build** — `go build`, no native-image step, no jar fetch.
-- **Startup ties the field** (~3.8 ms) and exit codes are a typed `*exitErr` (the
+- **Startup ties the fastest** (~3.8 ms) and exit codes are a typed `*exitErr` (the
   `set -e` foot-guns that bit bash can't occur).
-- More verbose than bash per feature (1319 vs 765 LOC) — the one axis bash wins —
-  but the robustness and deploy story more than compensate.
+- Most verbose of the five (1435 LOC vs Kotlin's 750) — the one axis it loses —
+  but the deploy/build/toolchain story more than compensates.
