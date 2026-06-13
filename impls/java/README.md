@@ -1,58 +1,56 @@
 # gork-java
 
 The **Java 25 / GraalVM native-image** implementation of `gork` — the bake-off's
-JVM contender. Scope is the **§4.1 vertical**: `spawn`, `list`, `send`, `close`,
-`whoami` against `claude-code`. (Deferred: `kill watch usage setup`,
-cursor/opencode.)
+JVM contender. **Full spec surface**: all nine commands
+(`spawn send list kill close usage watch whoami setup`) and all three runtime
+adapters (claude-code, cursor, opencode).
 
 ## Dependencies
 
-- Build: GraalVM JDK 25 (`javac` + `native-image`) at `~/apps/graalvm-jdk-25.0.3+9.1`
-  (override with `GRAALVM_HOME`). **No build system, no jars.**
-- Runtime on the target: `git`, `tmux`, and **`yq`** (config is read by shelling
-  out to yq — see *Design note*). `jq` only for the conformance assertions.
+- **Build:** GraalVM JDK 25 (`javac` + `native-image`) at `~/apps/graalvm-jdk-25.0.3+9.1`
+  (override with `GRAALVM_HOME`). **No Maven/Gradle.** The one library
+  (SnakeYAML) is a jar on the classpath, managed by `deps.sh`.
+- **Runtime on the target:** `git`, `tmux`. The native binary embeds SnakeYAML, so
+  there is **no runtime `yq` dependency** (parity with Go's embedded yaml.v3).
+  `jq` is only used by the conformance assertions.
+
+## Dependencies — confirm you're current
+
+```bash
+bash impls/java/deps.sh check    # OK/STALE vs Maven Central latest
+bash impls/java/deps.sh fetch    # download pinned jars into lib/ (sha1-verified)
+```
+Versions are pinned in `deps.sh`; bump the pin and re-run `fetch`. (Currently
+`org.yaml:snakeyaml 2.6`.)
 
 ## Build & test
 
 ```bash
-bash impls/java/build.sh classes     # fast: javac -> classes/ (dev)
-bash impls/java/build.sh native      # javac + native-image -> ./gork (~20s)
+bash impls/java/deps.sh fetch          # once
+bash impls/java/build.sh classes       # fast: javac -> classes/ (dev)
+bash impls/java/build.sh native        # javac + native-image -> ./gork (~23s)
 
-# conformance (same suite as every impl), vertical subset:
-bash conformance/run.sh "$PWD/impls/java/gork" "00 11 12 23 24 31 32"      # native, 7/7
-bash conformance/run.sh "$PWD/impls/java/gork-jvm" "00 11 12 23 24 31 32"  # JVM launcher, 7/7
+bash conformance/run.sh "$PWD/impls/java/gork"      # native, full suite 13/13
+bash conformance/run.sh "$PWD/impls/java/gork-jvm"  # JVM launcher, 13/13
 ```
 
-`gork-jvm` is a dev launcher (runs on the JVM for fast iteration); `gork` is the
-shipped native binary. Both resolve through symlinks so the harness can put them
-on PATH as `gork`.
+## Three-way scorecard (measured 2026-06-13)
 
-## Three-way scorecard (measured 2026-06-12/13)
-
-| Metric | bash (full) | go (vertical) | **java (vertical, native)** |
+| Metric | bash (full) | go (full) | **java (full, native)** |
 |---|---|---|---|
-| Deploy artifact | source tree | **3.86 MB** binary | **13 MB** binary |
-| Runtime deps on target | git, tmux, **yq**, `bash≥4` | git, tmux | git, tmux, **yq** |
+| Deploy artifact | source tree | ~3.9 MB binary | **15.3 MB** binary |
+| Runtime deps (beyond git/tmux) | `yq`, `bash≥4` | none | none |
 | Cold start, `gork list` p50 | ~4.7 ms | ~3.8 ms | **~3.7 ms** |
-| LOC | 765 (9 cmds + 3 adapters) | 950 (5 + 1) | **728 (5 + 1)** |
-| Build | none | `go build` (fast) | `javac` + native-image (**~20 s**) |
+| Build | none | `go build` (fast) | `javac` + native-image (**~23 s**) |
+| Conformance | 13/13 | 13/13 | 13/13 (native **and** JVM) |
 
 ### What the JVM contender proved
 
-- **Startup parity with Go.** GraalVM native-image starts in ~3.7 ms — indistinguishable
-  from Go and faster than bash. The "JVM can't do fast CLIs" objection is dead for
-  native-image; the cost is **build time (~20 s)** and **binary size (3.4× Go)**.
-- **Modern Java is not verbose here.** 728 LOC — *fewer* than Go's 950 — thanks to
-  records, switch expressions, and `var`. (Some of that is also because Java shells
-  config to yq rather than modelling structs.)
-- **No reflection ⇒ trivial native build.** Pure `ProcessBuilder` + `java.nio` +
-  `String` needs zero reachability metadata; `--no-fallback` just works.
-
-### Design note (honest caveat)
-
-This impl reads config by **shelling out to `yq`**, which keeps the native build
-dependency-free but adds a **runtime `yq` dependency** that Go avoids (Go embeds
-`yaml.v3`). A SnakeYAML-based Java would drop the `yq` runtime dep but add a build
-system (Maven/Gradle) + reflection config for native-image. That's a deliberate
-trade made for this vertical, not an inherent JVM limitation — worth flagging when
-comparing the deploy stories.
+- **Startup parity with Go** (~3.7 ms) — the "JVM can't do fast CLIs" objection is
+  dead for native-image. Costs vs Go: build time (~23 s) and binary size (~4× Go).
+- **Embedding SnakeYAML under native-image needed zero reflection config** — the
+  `Yaml().load()` → `Map`/`List` path is reachability-clean with `--no-fallback`.
+  So the JVM ships a truly self-contained binary, no `yq` at runtime.
+- **No reflection anywhere** ⇒ the native build is config-free; adapters are
+  instantiated by a `switch` (no service-loader/reflection), regex/ProcessBuilder
+  are native-friendly.

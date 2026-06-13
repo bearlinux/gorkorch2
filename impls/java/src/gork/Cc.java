@@ -5,10 +5,10 @@ import java.util.List;
 
 /** claude-code adapter. No ~/.claude.json mutation (removed from SPEC); trust is
  *  in-pane via postSpawn auto-accepting the bypass-permissions dialog. */
-public final class Cc {
-    static String promptPath(String worktree) { return worktree + "/.gorkorch/.spawn/system-prompt.md"; }
+public final class Cc implements Adapter {
+    public String promptPath(String worktree) { return worktree + "/.gorkorch/.spawn/system-prompt.md"; }
 
-    static List<String> buildArgv(String session, String prompt, String model) {
+    public List<String> buildArgv(String session, String prompt, String model) {
         String bin = Cfg.get("runtimes", "claude-code", "bin");
         if (bin.isEmpty()) bin = "claude";
         List<String> a = new ArrayList<>(List.of(bin, "--dangerously-skip-permissions", "--disallowedTools", "AskUserQuestion"));
@@ -20,9 +20,9 @@ public final class Cc {
         return a;
     }
 
-    static List<String> env() { return List.of("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false"); }
+    public List<String> env() { return List.of("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false"); }
 
-    static void postSpawn(String session) {
+    public void postSpawn(String session, String worktree) {
         int timeout = 15;
         String t = System.getenv("GORK_AUTOACCEPT_TIMEOUT");
         if (t != null && !t.isEmpty()) {

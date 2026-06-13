@@ -44,4 +44,16 @@ public final class Git {
         Core.sh(a);
         Core.sh(List.of("git", "-C", m, "worktree", "prune"));
     }
+
+    // Dirty = uncommitted tracked changes or untracked files, excluding gork's
+    // own metadata (.gorkorch/, .stub-env). Used by kill to refuse without --force.
+    static boolean isDirty(String wt) {
+        String out = Core.sh(List.of("git", "-C", wt, "status", "--porcelain")).out();
+        for (String l : out.split("\n", -1)) {
+            if (l.isBlank()) continue;
+            if (l.contains(".gorkorch") || l.endsWith(".stub-env")) continue;
+            return true;
+        }
+        return false;
+    }
 }

@@ -46,9 +46,8 @@ public final class Spawn {
         String runtime = Cfg.resolve(cliRuntime, "", "roles", role, "runtime");
         if (runtime.isEmpty()) runtime = Cfg.get("default_runtime");
         if (runtime.isEmpty()) runtime = Cfg.get("fallback_runtime");
-        if (!runtime.equals("claude-code")) {
-            throw new Core.ExitException(Core.EX_GENERIC, "runtime not in the vertical: " + runtime + " (only claude-code)");
-        }
+        Adapter rt = Adapter.forName(runtime);
+
         String modelIn = cliModel.isEmpty() ? Cfg.get("roles", role, "model") : cliModel;
         String model = "";
         if (!modelIn.isEmpty()) {
@@ -61,7 +60,7 @@ public final class Spawn {
         String rolesDir = resolveRolesDir(cliRolesDir);
         String cityDir = Prompt.envOr("GORK_CITY_DIR", Cfg.expandTilde(Cfg.get("city_dir")));
         String worktree = cityDir + "/worktrees/" + session;
-        String promptPath = Cc.promptPath(worktree);
+        String promptPath = rt.promptPath(worktree);
 
         if (Tmux.windowExists(session)) {
             throw new Core.ExitException(Core.EX_GENERIC, "tmux window already exists: " + session);
@@ -102,7 +101,7 @@ public final class Spawn {
             }
         }
 
-        Prompt.composePrompt(role, rolesDir, worktree, promptPath);
+        rt.writePrompt(role, rolesDir, worktree, promptPath);
 
         Tmux.ensureSession();
         List<String> env = new ArrayList<>(List.of(
@@ -110,10 +109,10 @@ public final class Spawn {
                 "AGENT_SLUG=" + slug,
                 "AGENT_SESSION=" + session,
                 "AGENT_CITY=" + envStr("GORK_CITY")));
-        env.addAll(Cc.env());
+        env.addAll(rt.env());
         env.addAll(cliEnvs);
 
-        List<String> argv = Cc.buildArgv(session, promptPath, model);
+        List<String> argv = rt.buildArgv(session, promptPath, model);
         try {
             Tmux.newWindow(session, worktree, env, argv);
         } catch (Core.ExitException e) {
@@ -121,7 +120,7 @@ public final class Spawn {
             throw e;
         }
 
-        Cc.postSpawn(session);
+        rt.postSpawn(session, worktree);
         Tmux.pasteInject(session, firstTurn);
         if (switchW) Tmux.t("select-window", "-t", session);
     }

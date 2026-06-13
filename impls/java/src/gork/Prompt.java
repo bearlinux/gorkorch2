@@ -51,20 +51,27 @@ public final class Prompt {
         return out;
     }
 
+    // Concatenate present layers (blank-line joined). Absent layers are skipped.
+    static String composeString(String role, String rolesDir, String worktree) {
+        StringBuilder b = new StringBuilder();
+        boolean first = true;
+        for (String name : Cfg.list("layers")) {
+            String p = layerPath(name, role, rolesDir, worktree);
+            if (p.isEmpty() || !fileExists(p)) continue;
+            try {
+                if (!first) b.append("\n");
+                first = false;
+                b.append(Files.readString(Path.of(p)));
+            } catch (Exception ignore) {}
+        }
+        return b.toString();
+    }
+
     static void composePrompt(String role, String rolesDir, String worktree, String out) {
         try {
             File parent = new File(out).getParentFile();
             if (parent != null) parent.mkdirs();
-            StringBuilder b = new StringBuilder();
-            boolean first = true;
-            for (String name : Cfg.list("layers")) {
-                String p = layerPath(name, role, rolesDir, worktree);
-                if (p.isEmpty() || !fileExists(p)) continue;
-                if (!first) b.append("\n");
-                first = false;
-                b.append(Files.readString(Path.of(p)));
-            }
-            Files.writeString(Path.of(out), b.toString());
+            Files.writeString(Path.of(out), composeString(role, rolesDir, worktree));
         } catch (Exception e) {
             throw new Core.ExitException(Core.EX_GENERIC, "compose prompt: " + e.getMessage());
         }

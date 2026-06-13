@@ -17,8 +17,12 @@ public final class Main {
                 case "spawn" -> Spawn.run(rest);
                 case "list" -> Lst.run(rest);
                 case "send" -> Send.run(rest);
+                case "kill" -> Kill.run(rest);
                 case "close" -> Close.run(rest);
+                case "usage" -> Usage.run(rest);
+                case "watch" -> Watch.run(rest);
                 case "whoami" -> Whoami.run(rest);
+                case "setup" -> Setup.run(rest);
                 case "-h", "--help" -> {
                     System.err.println(USAGE);
                     System.exit(Core.EX_GENERIC);
