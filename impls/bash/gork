@@ -42,6 +42,9 @@ config_get(){ require_cmd yq; yq "$1 // \"\"" "$(config_file)" 2>/dev/null; }
 # Array elements (one per line), e.g. config_list '.layers'.
 config_list(){ require_cmd yq; yq "$1[]" "$(config_file)" 2>/dev/null; }
 
+# Map -> KEY=VALUE lines, e.g. config_env_lines '.env' (missing map -> nothing).
+config_env_lines(){ require_cmd yq; yq "($1 // {}) | to_entries | .[] | .key + \"=\" + (.value | tostring)" "$(config_file)" 2>/dev/null; }
+
 # cli arg wins, else config path, else default.
 resolve(){
   local cli=$1 path=$2 def=${3:-}
@@ -122,7 +125,14 @@ ensure_mirror(){
 }
 
 # SHOULD FF-check the mirror before worktree create; non-fatal.
-ff_check(){ git -C "$1" fetch -q origin 2>/dev/null || true; return 0; }
+ff_check(){
+  local m=$1 branch=${2:-}
+  git -C "$m" fetch -q origin 2>/dev/null || return 0
+  [[ -n "$branch" ]] || return 0
+  git -C "$m" merge-base --is-ancestor "$branch" "origin/$branch" 2>/dev/null \
+    || warn "mirror $branch is not fast-forwardable to origin/$branch (continuing)"
+  return 0
+}
 
 # Add a detached-HEAD worktree at the resolved SHA; verify HEAD, raise on drift.
 worktree_add_detached(){
@@ -205,6 +215,11 @@ pane_state(){
   [[ -n "$runtime" ]] || runtime=$(config_get .default_runtime)
   cap=$(capture_pane "$session" || true)
   [[ -n "$cap" ]] || { printf 'idle'; return 0; }
+  # Background-shell work (e.g. cursor) overrides an idle-looking prompt. (§374)
+  while read -r p; do
+    [[ -z "$p" ]] && continue
+    case "$cap" in *"$p"*) printf 'running'; return 0;; esac
+  done < <(config_list ".runtimes.\"$runtime\".background_patterns")
   while read -r p; do
     [[ -z "$p" ]] && continue
     case "$cap" in *"$p"*) printf 'idle'; return 0;; esac
@@ -232,6 +247,8 @@ cc_build_argv(){
   RT_ARGV=("$bin" --dangerously-skip-permissions --disallowedTools AskUserQuestion)
   [[ -n "$settings" ]] && RT_ARGV+=(--settings "$(expand_tilde "$settings")")
   RT_ARGV+=(--name "$session" --append-system-prompt-file "$prompt")
+  # Extra args from config (e.g. disable unneeded MCP plugins). (§353)
+  local xa; while IFS= read -r xa; do [[ -n "$xa" ]] && RT_ARGV+=("$xa"); done < <(config_list '.runtimes.claude-code.extra_args')
   [[ -n "$model" ]] && RT_ARGV+=(--model "$model")
   return 0   # never let the trailing [[ ]] && ... leak a nonzero status under set -e
 }
@@ -288,6 +305,22 @@ cursor_post_spawn(){
   return 0
 }
 
+# Poll the pane for input-ready before delivering the first turn (cursor takes a
+# while to come up + trust); no-op if no patterns configured. (SPEC §2.1, cursor)
+cursor_wait_input_ready(){
+  local session=$1 timeout=${GORK_INPUT_WAIT_TIMEOUT:-45} i iters p cap has=0
+  while read -r p; do [[ -n "$p" ]] && { has=1; break; }; done < <(config_list '.runtimes.cursor.input_ready_patterns')
+  [[ $has -eq 1 ]] || return 0
+  iters=$(( timeout * 5 ))
+  for (( i=0; i<iters; i++ )); do
+    cap=$(_t capture-pane -t "$session" -p 2>/dev/null || true)
+    while read -r p; do [[ -z "$p" ]] && continue; case "$cap" in *"$p"*) return 0;; esac; done \
+      < <(config_list '.runtimes.cursor.input_ready_patterns')
+    sleep 0.2
+  done
+  return 0
+}
+
 # ===== lib/runtime/opencode.sh =====
 # lib/runtime/opencode.sh — opencode adapter. Source-once.
 # Prompt is delivered as a generated agent definition (.opencode/agents/<role>.md)
@@ -325,12 +358,25 @@ oc_build_argv(){
 
 # --- runtime adapter dispatch (filename uses '_', fn prefix per runtime) ---
 _rt_file(){ printf '%s' "${1//-/_}"; }
-_rt_pfx(){ case "$1" in claude-code) printf cc;; cursor) printf cursor;; opencode) printf oc;; *) printf '%s' "${1//-/_}";; esac; }
+_rt_pfx(){ case "$1" in claude-code) printf cc;; cursor) printf cursor;; opencode) printf oc;; *) printf generic;; esac; }
 _rt_source(){ declare -F "$(_rt_pfx "$1")_build_argv" >/dev/null; }
 _rt_prompt_path(){ "$(_rt_pfx "$1")_prompt_path" "$2"; }
 _rt_build_argv(){ "$(_rt_pfx "$1")_build_argv" "$2" "$3" "$4"; }
 _rt_env(){ local f="$(_rt_pfx "$1")_env"; declare -F "$f" >/dev/null && "$f" "$2" || true; }
 _rt_post_spawn(){ local f="$(_rt_pfx "$1")_post_spawn"; declare -F "$f" >/dev/null && "$f" "$2" "$3" || true; }
+_rt_wait_input_ready(){ local f="$(_rt_pfx "$1")_wait_input_ready"; declare -F "$f" >/dev/null && "$f" "$2" || true; }
+
+# Generic config-defined runtime (§349): any runtime not built-in is driven by
+# config (.runtimes.<name>.{bin,args,prompt_file}); $GORK_RT_NAME carries the name.
+generic_prompt_path(){ local pf; pf=$(config_get ".runtimes.\"$GORK_RT_NAME\".prompt_file"); printf '%s/%s' "$1" "${pf:-.gorkorch/.spawn/system-prompt.md}"; }
+generic_build_argv(){
+  local session=$1 prompt=$2 model=$3 bin a
+  bin=$(config_get ".runtimes.\"$GORK_RT_NAME\".bin")
+  RT_ARGV=("$bin")
+  while IFS= read -r a; do [[ -n "$a" ]] && RT_ARGV+=("$a"); done < <(config_list ".runtimes.\"$GORK_RT_NAME\".args")
+  [[ -n "$model" ]] && RT_ARGV+=(--model "$model")
+  return 0
+}
 # Per-runtime prompt delivery (file format/frontmatter differs; SPEC §3.3).
 # Falls back to plain concatenation when the adapter has no special format.
 _rt_write_prompt(){
@@ -378,6 +424,11 @@ cmd_spawn(){
   branch=$(resolve "$cli_branch" ".repos.\"$repo\".default_branch" master)
   runtime=$(resolve "$cli_runtime" ".roles.\"$role\".runtime" "$(config_get .default_runtime)")
   [[ -n "$runtime" ]] || runtime=$(config_get .fallback_runtime)
+  export GORK_RT_NAME=$runtime
+  # A non-built-in runtime must be config-defined (§349); else it's unknown.
+  if [[ "$(_rt_pfx "$runtime")" == generic && -z "$(config_get ".runtimes.\"$runtime\".bin")" ]]; then
+    die "$EXIT_GENERIC" "unknown runtime: $runtime"
+  fi
   local model_in=$cli_model
   [[ -z "$model_in" ]] && model_in=$(config_get ".roles.\"$role\".model")
   if [[ -n "$model_in" ]]; then local r; r=$(config_get ".models.\"$model_in\""); model=${r:-$model_in}; else model=""; fi
@@ -407,15 +458,25 @@ cmd_spawn(){
     printf '  first turn: %s\n' "$first_turn"
     printf '  env:        AGENT_ROLE=%s AGENT_SLUG=%s AGENT_SESSION=%s AGENT_CITY=%s\n' \
       "$role" "$slug" "$session" "${GORK_CITY:-}"
+    local _h _mc
+    _h=$(config_get .pre_spawn_hook); [[ -n "$_h" ]] && printf '  pre-spawn:  %s\n' "$_h"
+    _mc=$(config_get .mem_cap); [[ -n "$_mc" ]] && printf '  mem cap:    %s (systemd-run)\n' "$_mc"
     printf '  prompt (%s):\n' "$prompt_path"
     printf '  prompt layers:\n'
     compose_plan "$role" "$roles_dir" "$worktree"
     return 0
   fi
 
+  # --- pre-spawn hook (§337): runs before any side effects; abort -> exit 4 ---
+  local hook; hook=$(config_get .pre_spawn_hook)
+  if [[ -n "$hook" ]]; then
+    AGENT_ROLE=$role AGENT_SLUG=$slug AGENT_SESSION=$session AGENT_CITY=${GORK_CITY:-} \
+      bash -c "$hook" || die 4 "pre-spawn hook aborted: $hook"
+  fi
+
   # --- create worktree (or reuse) ---
   local mirror; mirror=$(ensure_mirror "$repo" "$main")
-  ff_check "$mirror"
+  ff_check "$mirror" "$branch"
   if [[ $reuse -eq 1 ]]; then
     [[ -d "$worktree" ]] || die "$EXIT_GENERIC" "no worktree to reuse: $worktree"
   else
@@ -432,9 +493,17 @@ cmd_spawn(){
   nw+=(-e "AGENT_ROLE=$role" -e "AGENT_SLUG=$slug" -e "AGENT_SESSION=$session" -e "AGENT_CITY=${GORK_CITY:-}")
   local kv
   while IFS= read -r kv; do [[ -n "$kv" ]] && nw+=(-e "$kv"); done < <(_rt_env "$runtime" "$worktree")
+  # Config env, more-specific last so it wins: city .env, then role .env, then cli. (§344)
+  while IFS= read -r kv; do [[ -n "$kv" ]] && nw+=(-e "$kv"); done < <(config_env_lines '.env')
+  while IFS= read -r kv; do [[ -n "$kv" ]] && nw+=(-e "$kv"); done < <(config_env_lines ".roles.\"$role\".env")
   local e; for e in "${cli_envs[@]:-}"; do [[ -n "$e" ]] && nw+=(-e "$e"); done
 
   RT_ARGV=(); _rt_build_argv "$runtime" "$session" "$prompt_path" "$model"
+  # Optional cgroup memory cap (§381): wrap the launch in systemd-run if available.
+  local memcap; memcap=$(config_get .mem_cap)
+  if [[ -n "$memcap" ]] && command -v systemd-run >/dev/null 2>&1; then
+    RT_ARGV=(systemd-run --user --scope -p "MemoryMax=$memcap" -- "${RT_ARGV[@]}")
+  fi
   local cmdstr; cmdstr=$(printf '%q ' "${RT_ARGV[@]}")
   nw+=("$cmdstr")
 
@@ -445,8 +514,12 @@ cmd_spawn(){
 
   _t "${nw[@]}" || { worktree_remove "$mirror" "" "$worktree"; die "$EXIT_GENERIC" "tmux new-window failed"; }
 
-  # --- post-spawn: in-pane trust, then deliver the first turn ---
+  # Optional: reap the lazy placeholder window once a real agent exists. (§370)
+  if [[ "$(config_get .reap_placeholder)" == "true" ]]; then _t kill-window -t _placeholder 2>/dev/null || true; fi
+
+  # --- post-spawn: in-pane trust, wait for input-ready, then deliver first turn ---
   _rt_post_spawn "$runtime" "$session" "$worktree"
+  _rt_wait_input_ready "$runtime" "$session"
   paste_inject "$session" "$first_turn"
 
   [[ $switch -eq 1 ]] && _t select-window -t "$session" 2>/dev/null || true
