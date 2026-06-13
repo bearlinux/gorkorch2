@@ -196,7 +196,11 @@ Tear down a window and remove its worktree (`--force` for dirty;
 
 Close a window. No arg → self-close from the calling pane; with arg → close
 that window (idle-reaper / deacon use). Refuses ambiguous targets. Removes the
-worktree **before** killing the pane. Ephemeral roles' worktrees are removed;
+worktree **before** killing the pane: in self-close, `<cli> close` runs inside
+the pane it is about to kill, so kill-first would die mid-flight and leak the
+worktree every time. Self-close MUST chdir out of the worktree (to
+`<city-dir>` or `/`) before `git worktree remove`, which refuses to remove
+the worktree it is run from. Ephemeral roles' worktrees are removed;
 roles marked persistent in city config (examples: mayor, deacon, crew) keep
 theirs.
 
@@ -284,6 +288,7 @@ composed result.
 - MUST have a defined schema for config (city and rig); config keys mentioned in this spec are illustrative examples
 - MUST spawn each agent as one git worktree + one tmux window + one runtime session in a single `<cli> spawn <role> <slug>`.
 - MUST normalize the slug once, stripping a redundant leading `<role>-` so `polecat-polecat-*` worktrees never form.
+- SHOULD keep role names free of dashes so `<role>-<slug>` window names parse unambiguously (list emits only the joined name).
 - MUST refuse to spawn (exit 2) when the worktree dir exists without `--reuse-worktree`, or when a tmux window of that name exists.
 - SHOULD support pre-spawn hook
 - MUST compose the system prompt and write it before handing a path to the runtime adapter.
@@ -322,6 +327,7 @@ composed result.
 - SHOULD classify a pane mid-turn runtime-aware (cursor spinner+Running+tokens; claude-code braille spinner + activity verbs), treating end-of-turn footers as idle, and detect cursor background-shell work so an idle prompt with work in flight isn't misclassified.
 - SHOULD refuse `<cli> send` mid-turn by default, overridable with `--force-mid-turn`, reporting a busy-detail snippet.
 - SHOULD resolve the calling pane's own window for self-close via `$TMUX_PANE`, returning None on any ambiguity so close refuses rather than killing the wrong window.
+- MUST, in self-close, chdir out of the worktree before `git worktree remove` (git refuses to remove the worktree it is run from), keeping the remove-before-kill order because close dies with its own pane.
 - MUST provide clear error reporting and exit codes: shared core `0` ok / `1` reserved for unexpected crashes (never assigned a meaning) / `2` generic or bad arguments, with command-specific meanings starting at `3`.
 - MUST align `3` = precondition refused (overridable) and `4` = target not found across `send`/`kill`/`close`, so callers (deacon, idle-reaper, watch loops) can distinguish "busy, retry later" from "gone" without parsing stderr.
 - MUST treat `list --output json` as the canonical machine interface: an object envelope `{session, windows[]}` evolving additive-only, with window fields limited to live tmux facts (index, name, pid) — no stored state.
