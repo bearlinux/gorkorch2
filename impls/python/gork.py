@@ -79,6 +79,11 @@ def cfg_list(*keys):
     return [_scalar(x) for x in v] if isinstance(v, list) else []
 
 
+def cfg_env_lines(*keys):  # §344: map -> KEY=VALUE lines
+    v = _nav(keys)
+    return [f"{k}={_scalar(val)}" for k, val in v.items()] if isinstance(v, dict) else []
+
+
 def cfg_resolve(cli, default, *keys):
     if cli:
         return cli
@@ -206,8 +211,11 @@ def ensure_mirror(repo, main):
     return m
 
 
-def ff_check(m):
-    sh(["git", "-C", m, "fetch", "-q", "origin"])
+def ff_check(m, branch):  # §366
+    if sh(["git", "-C", m, "fetch", "-q", "origin"])[1] != 0 or not branch:
+        return
+    if sh(["git", "-C", m, "merge-base", "--is-ancestor", branch, f"origin/{branch}"])[1] != 0:
+        warn(f"mirror {branch} is not fast-forwardable to origin/{branch} (continuing)")
 
 
 def worktree_add_detached(m, wt, ref):
@@ -295,6 +303,9 @@ def pane_state(session, runtime):
     cap = capture(session)
     if not cap.strip():
         return "idle"
+    for p in cfg_list("runtimes", runtime, "background_patterns"):  # §374
+        if p and p in cap:
+            return "running"
     for p in cfg_list("runtimes", runtime, "idle_patterns"):
         if p and p in cap:
             return "idle"
@@ -319,6 +330,7 @@ class Cc:
         if settings:
             a += ["--settings", expand_tilde(settings)]
         a += ["--name", session, "--append-system-prompt-file", prompt]
+        a += [x for x in cfg_list("runtimes", "claude-code", "extra_args") if x]  # §353
         if model:
             a += ["--model", model]
         return a
@@ -365,6 +377,17 @@ class Cursor:
         except Exception:
             pass
 
+    def wait_input_ready(self, session):  # §358
+        pats = cfg_list("runtimes", "cursor", "input_ready_patterns")
+        if not pats:
+            return
+        timeout = int(os.environ.get("GORK_INPUT_WAIT_TIMEOUT") or "45")
+        for _ in range(timeout * 5):
+            cap = capture(session)
+            if any(p and p in cap for p in pats):
+                return
+            time.sleep(0.2)
+
 
 class Opencode:
     def prompt_path(self, wt):
@@ -393,11 +416,39 @@ class Opencode:
         pass
 
 
+# §349: a runtime defined entirely in config (.runtimes.<name>.{bin,args,prompt_file}).
+class Generic:
+    def __init__(self, name):
+        self.name = name
+
+    def prompt_path(self, wt):
+        pf = cfg_get("runtimes", self.name, "prompt_file") or ".gorkorch/.spawn/system-prompt.md"
+        return f"{wt}/{pf}"
+
+    def write_prompt(self, role, roles_dir, wt, path):
+        compose_prompt(role, roles_dir, wt, path)
+
+    def build_argv(self, session, prompt, model):
+        a = [cfg_get("runtimes", self.name, "bin")]
+        a += [x for x in cfg_list("runtimes", self.name, "args") if x]
+        if model:
+            a += ["--model", model]
+        return a
+
+    def env(self):
+        return []
+
+    def post_spawn(self, session, wt):
+        pass
+
+
 def adapter_for(name):
     a = {"claude-code": Cc, "cursor": Cursor, "opencode": Opencode}.get(name)
-    if a is None:
-        raise ExitError(EX_GENERIC, f"unknown runtime: {name}")
-    return a()
+    if a is not None:
+        return a()
+    if cfg_get("runtimes", name, "bin"):
+        return Generic(name)
+    raise ExitError(EX_GENERIC, f"unknown runtime: {name}")
 
 
 def roles_dir_default():
@@ -548,14 +599,24 @@ def cmd_spawn(args):
         print(f"  model:      {model or '(default)'}")
         print(f"  first turn: {first_turn}")
         print(f"  env:        AGENT_ROLE={role} AGENT_SLUG={slug} AGENT_SESSION={session} AGENT_CITY={env_or('GORK_CITY', '')}")
+        if cfg_get("pre_spawn_hook"):
+            print(f"  pre-spawn:  {cfg_get('pre_spawn_hook')}")
+        if cfg_get("mem_cap"):
+            print(f"  mem cap:    {cfg_get('mem_cap')} (systemd-run)")
         print(f"  prompt ({prompt_path}):")
         print("  prompt layers:")
         for line in compose_plan(role, roles_dir, worktree):
             print(line)
         return
 
+    hook = cfg_get("pre_spawn_hook")  # §337
+    if hook:
+        env_h = dict(os.environ, AGENT_ROLE=role, AGENT_SLUG=slug, AGENT_SESSION=session, AGENT_CITY=env_or("GORK_CITY", ""))
+        if subprocess.run(["bash", "-c", hook], env=env_h, capture_output=True).returncode != 0:
+            raise ExitError(4, f"pre-spawn hook aborted: {hook}")
+
     mirror = ensure_mirror(repo, main)
-    ff_check(mirror)
+    ff_check(mirror, branch)
     if reuse:
         if not os.path.isdir(worktree):
             raise ExitError(EX_GENERIC, f"no worktree to reuse: {worktree}")
@@ -569,14 +630,22 @@ def cmd_spawn(args):
     ensure_session()
     env = [f"AGENT_ROLE={role}", f"AGENT_SLUG={slug}", f"AGENT_SESSION={session}", f"AGENT_CITY={env_or('GORK_CITY', '')}"]
     env += rt.env()
-    env += cli_envs
+    env += cfg_env_lines("env")                 # §344 city
+    env += cfg_env_lines("roles", role, "env")  # role (more specific)
+    env += cli_envs                             # cli wins (applied last)
     argv = rt.build_argv(session, prompt_path, model)
+    memcap = cfg_get("mem_cap")                 # §381
+    if memcap and shutil.which("systemd-run"):
+        argv = ["systemd-run", "--user", "--scope", "-p", f"MemoryMax={memcap}", "--"] + argv
     try:
         new_window(session, worktree, env, argv)
     except ExitError:
         worktree_remove(mirror, False, worktree)
         raise
+    if cfg_get("reap_placeholder") == "true":   # §370
+        kill_window("_placeholder")
     rt.post_spawn(session, worktree)
+    getattr(rt, "wait_input_ready", lambda s: None)(session)   # §358
     paste_inject(session, first_turn)
     if switch_w:
         t("select-window", "-t", session)

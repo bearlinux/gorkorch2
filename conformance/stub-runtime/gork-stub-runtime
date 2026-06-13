@@ -7,13 +7,9 @@ for a in "$@"; do
   case "$a" in running|input-wait|idle|usage|garbage) mode=$a; break;; esac
 done
 
-# Dump identity env + cwd so lifecycle tests can verify injection.
-{ printf 'AGENT_ROLE=%s\n' "${AGENT_ROLE:-}"
-  printf 'AGENT_SLUG=%s\n' "${AGENT_SLUG:-}"
-  printf 'AGENT_SESSION=%s\n' "${AGENT_SESSION:-}"
-  printf 'AGENT_CITY=%s\n' "${AGENT_CITY:-}"
-  printf 'PWD=%s\n' "$PWD"
-} > .stub-env 2>/dev/null || true
+# Dump full env + argv + cwd so tests can verify env injection/precedence,
+# extra-args, and identity env.
+{ env; printf 'ARGV=%s\n' "$*"; printf 'PWD=%s\n' "$PWD"; } > .stub-env 2>/dev/null || true
 case "$mode" in
   running)    printf '\n\xe2\xa0\x8b Working (12.3k tokens)\n' ;;
   input-wait) printf '\n> waiting for user input\n' ;;
