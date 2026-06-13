@@ -1,7 +1,7 @@
 # gork — Multi-Language PoC Bake-Off (design)
 
 - **Date:** 2026-06-12
-- **Status:** draft — pending meatbag review of this doc
+- **Status:** draft — pending meatbag review of this doc; scope revised 2026-06-12 per meatbag direction (full impl in Bash, vertical in Go, Java after; all three runtimes authorized for spawn testing)
 - **Source of truth:** [`SPEC.md`](../../../SPEC.md) — no implementation may invent behavior not in the spec.
 - **Decides:** which language to build the production `gork` in, while keeping ≥1 runner-up viable against the spec.
 
@@ -13,9 +13,12 @@ production language. Because we also want a hedge (keep a runner-up in sync), th
 load-bearing artifact is a **language-neutral conformance suite** every
 implementation must pass — so "still conformant" is a CI fact, not a hope.
 
-This is a *decision* exercise, not a product. Scope is deliberately the smallest
-slice that exercises every language-discriminating axis; breadth that adds no new
-language signal is deferred.
+This is a *decision* exercise, not a product. The **common comparison surface** is
+a small e2e vertical slice (§4.1) that exercises every language-discriminating
+axis; the head-to-head scorecard is computed on it. Scope is **tiered per impl**
+(revised 2026-06-12 per meatbag direction): **Bash** is built to the **full** spec
+surface as the reference/oracle, **Go** gets the vertical, and **Java** follows
+with the same vertical. See §4.
 
 ## 2. Candidate set
 
@@ -28,6 +31,12 @@ the conformance suite (validation), and the host tools `git`/`tmux`/`jq`/`yq`.
 | **Go** | `gork-go` | Minimal-friction native binary — the frontrunner/baseline for this workload |
 | **Java 25 / GraalVM native-image** | `gork-java` | The JVM bet: rich type system (records, sealed + pattern matching), first-class single-toolchain native-image, LTS stability |
 | **Bash** | `gork-bash` | Scripting lower-bound — calibrates what the compiled languages actually buy |
+
+**Scope per impl (revised 2026-06-12 per meatbag direction):** **Bash → full spec**
+(all commands, all three runtime adapters) — the reference implementation and
+conformance oracle; **Go → the e2e vertical** (§4.1) — the common head-to-head
+surface; **Java → the same vertical, after Go**. All three runtimes
+(claude-code / cursor / opencode) are authorized for real spawn testing.
 
 ### Why these three, and why not the others
 
@@ -67,10 +76,13 @@ Linux/Mac box that already has `git`+`tmux` (so `+jq`/`yq` is marginal).
   therefore stay impl-agnostic — they always say `gork`, never `gork-go`. The
   `-lang` suffix is a bake-off convention, not part of the contract.
 
-## 4. Scope — the e2e vertical slice
+## 4. Scope
 
-Implement the **spawn lifecycle against the `claude-code` runtime only**.
-cursor/opencode adapters add breadth but no new *language* signal.
+### 4.1 Common vertical (all impls)
+
+The head-to-head surface every impl builds: the **spawn lifecycle**, baseline
+runtime **claude-code**. cursor/opencode add adapter breadth but no new *language*
+signal at the vertical level.
 
 **In scope (5 commands):**
 
@@ -82,9 +94,29 @@ cursor/opencode adapters add breadth but no new *language* signal.
 | `close [session]` | `$TMUX_PANE` self-resolution (None on ambiguity → refuse), chdir-out-before-`git worktree remove`, persistent-role worktree retention. Exit `0/2/3/4`. |
 | `whoami [--output json\|table]` | Identity resolution via `$TMUX_PANE`, split window name on first `_`. Exit `0/2/4`. |
 
-**Deferred** (more of the same shell-out/JSON/exit-code patterns; build after the
-language is chosen): `kill`, `usage`, `watch`, `setup`; cursor + opencode
-adapters; non-core roles.
+### 4.2 Bash full-impl extension
+
+Bash additionally implements the rest of the spec surface — `kill`, `usage`,
+`watch`, `setup`, and the **cursor + opencode** runtime adapters — making it the
+complete reference implementation and the conformance oracle. All three runtimes
+(claude-code / cursor / opencode) are authorized for its real-spawn testing.
+
+### 4.3 Deferred for Go / Java
+
+The §4.2 surface is deferred for the compiled impls until the language is chosen.
+Go and Java stay at the §4.1 vertical for the bake-off; Java is built after Go.
+
+### 4.4 Build order
+
+1. **Bash, full spec (§4.1 + §4.2)** — fastest to iterate (no compile,
+   edit-in-place), so it surfaces spec ambiguities first and becomes the
+   reference/oracle that seeds the conformance suite.
+2. **Go, vertical (§4.1)** — first serious compiled contender, validated green
+   against the conformance suite.
+3. **Java, vertical (§4.1)** — second compiled contender, after Go.
+
+The head-to-head decision is made on the common vertical once Go (and later Java)
+are green; Bash's full impl is the completeness proof and conformance oracle.
 
 ## 5. Testing strategy
 
@@ -110,11 +142,13 @@ flakiness. It asserts:
 The stub runtime (cardinality 1) is shared by all impls — it is the single source
 of truth for "what a runtime pane looks like" in tests.
 
-### 5.2 Real-claude smoke (the realistic e2e) — manual
+### 5.2 Real-spawn smoke (the realistic e2e) — manual
 
-One path that spawns a **live `claude-code`** and tears it down — proving
-paste-inject timing and the in-pane bypass-permissions auto-accept work for real.
-Flaky by nature; run by hand, not in the gating suite.
+Spawns a **live runtime** and tears it down — proving paste-inject timing and the
+in-pane bypass-permissions auto-accept work for real. All three runtimes
+(claude-code / cursor / opencode) are authorized; Bash's full impl exercises all
+three, the Go/Java vertical exercises at least claude-code. Flaky by nature; run
+by hand, not in the gating suite.
 
 ## 6. Config format + schema
 
@@ -162,11 +196,14 @@ conformance/
 
 ## 9. Definition of done (when do we have a decision?)
 
-1. All three impls pass the conformance suite (green = mutually in sync vs spec).
-2. The real-claude smoke succeeds at least once per impl.
-3. The scorecard is filled with measured numbers (sizes, cold-start p50, LOC).
+1. **Bash (full)** passes conformance and the real-spawn smoke across all three
+   runtimes.
+2. **Go (vertical)** passes conformance and the claude-code smoke; **Java
+   (vertical)** follows.
+3. The scorecard is filled with measured numbers (sizes, cold-start p50, LOC) on
+   the common vertical.
 4. A short recommendation is written: production pick + which runner-up to keep in
-   sync, with the reasoning tied to the scorecard.
+   sync, reasoning tied to the scorecard.
 
 ## 10. Risks / open notes
 
