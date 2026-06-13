@@ -61,9 +61,10 @@ gorkorch is **phase-1 ergonomics**, not a controller. The design axioms:
   values live in configuration; the "fork test" (run unchanged on a new
   deployment with config-only edits) must pass.
 - **Work tracking is external, optional, and opaque.** Agents may use an
-  issue tracker through their own tools; `<cli>` never interacts with it and
-  only passes an arbitrary issue string into a session's first turn when one
-  is provided. Convention: one issue per worker session.
+  issue tracker through their own tools; `<cli>` never interacts with it.
+  Any issue reference reaches the agent as `--first-action` prose; the slug
+  convention (issue id minus `<prefix>`) is what correlates a session to an
+  issue. Convention: one issue per worker session.
 
 ### 1.1 Example roles
 
@@ -121,8 +122,6 @@ options:
                             config, not cwd.
   --branch BRANCH           Branch/ref the worktree checks out. Default: the
                             repo's default branch from deployment config.
-  --issue ISSUE             Opaque issue id string pre-loaded into the first
-                            turn; never resolved or validated by <cli>.
   --first-action TEXT       Prose injected as the session's first instruction.
                             Per-role defaults may come from city config.
   --roles-dir DIR           Directory of role prompts. Default: <repo-root>/roles.
@@ -141,15 +140,13 @@ options:
                             skips `git worktree add`; tmux window must be absent.
 ```
 
-**First-turn composition.** The first user turn is a deterministic
-concatenation of the provided pieces, blank-line joined, in fixed order: an
-`Issue: <issue>` block (when `--issue` is given; the label is part of the
-contract — role prompts may reference it), then the `--first-action` prose.
-`<cli>` never validates cross-flag coherence; the pieces are arbitrary text.
-When no flag is given, spawn falls back to the per-role default first turn
-from city config, then to the spec-fixed generic line "Follow your role
-prompt." — the first turn is always non-empty, delivered as a single
-paste-inject (literal text + separate Enter).
+**First-turn composition.** The first user turn is the `--first-action`
+prose, verbatim — `<cli>` never validates or augments it; any issue
+reference is just part of the text. When the flag is omitted, spawn falls
+back to the per-role default first turn from city config, then to the
+spec-fixed generic line "Follow your role prompt." — the first turn is
+always non-empty, delivered as a single paste-inject (literal text +
+separate Enter).
 
 **Exit codes:** `0` ok; `2` generic / name collision / model-unknown;
 `3` a protected main checkout has divergent local work; `4` pre-spawn hook
