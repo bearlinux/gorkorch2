@@ -17,3 +17,16 @@ pane_window_name(){
   [[ -n "${TMUX_PANE:-}" ]] || return 1
   tmux display-message -p -t "$TMUX_PANE" '#{window_name}' 2>/dev/null
 }
+
+# Deliver text as a literal paste then a SEPARATE Enter (bracketed paste
+# absorbs an inline Enter). (SPEC §2.1)
+paste_inject(){
+  local target=$1 text=$2
+  _t send-keys -t "$target" -l -- "$text"
+  sleep 0.05
+  _t send-keys -t "$target" Enter
+}
+
+window_exists(){ _t list-windows -t "$GORK_CITY" -F '#{window_name}' 2>/dev/null | grep -qxF "$1"; }
+kill_window(){ _t kill-window -t "$1" 2>/dev/null; }
+capture_pane(){ _t capture-pane -t "$1" -p 2>/dev/null; }
