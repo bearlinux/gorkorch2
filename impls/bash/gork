@@ -178,7 +178,14 @@ layer_path(){
   esac
 }
 
-# Print "name|path|yes|no" per configured layer (for --dry-run).
+# Selected layers for a role: per-role .roles.<role>.layers overrides the global
+# .layers (include by listing, exclude by omitting). (SPEC §3.1 selection)
+layers_for(){
+  local out; out=$(config_list ".roles.\"$1\".layers")
+  if [[ -n "$out" ]]; then printf '%s\n' "$out"; else config_list '.layers'; fi
+}
+
+# Print "name|path|yes|no" per selected layer (for --dry-run).
 compose_plan(){
   local role=$1 roles_dir=$2 worktree=$3 name path
   while read -r name; do
@@ -186,7 +193,7 @@ compose_plan(){
     path=$(layer_path "$name" "$role" "$roles_dir" "$worktree")
     if [[ -n "$path" && -f "$path" ]]; then printf '    %s|%s|yes\n' "$name" "$path"
     else printf '    %s|%s|no\n' "$name" "${path:-<none>}"; fi
-  done < <(config_list '.layers')
+  done < <(layers_for "$role")
 }
 
 # Concatenate present layers (blank-line joined) into out_path. Absent layers
@@ -201,7 +208,7 @@ compose_prompt(){
     [[ $first -eq 1 ]] || printf '\n' >> "$out"
     first=0
     cat "$path" >> "$out"
-  done < <(config_list '.layers')
+  done < <(layers_for "$role")
 }
 
 # ===== lib/classify.sh =====

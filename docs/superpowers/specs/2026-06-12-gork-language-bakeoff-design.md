@@ -13,7 +13,7 @@ was taken to the **full spec surface** (all 9 commands + all 3 runtime adapters)
 **plus the 9 closed MUST/SHOULD gaps**. The tiered "vertical" scope described in
 §1–§4 below was the *initial* plan; the Go/Java verticals were expanded to full and
 Kotlin/Python were added, so the per-impl vertical/deferred framing below is
-historical. All five pass the shared **20-case** conformance suite (and the manual
+historical. All five pass the shared **21-case** conformance suite (and the manual
 real-spawn smoke), giving **~100% MUST / ~100% SHOULD** coverage at parity.
 
 ### Corrected scorecard (full surface + all gaps; measured 2026-06-13)
@@ -26,7 +26,7 @@ real-spawn smoke), giving **~100% MUST / ~100% SHOULD** coverage at parity.
 | LOC (9 cmds + 3 adapters + gaps) | 829 | 1435 | 1147 | **750** | 885 |
 | Build | none | ~2.2 s cold / 30 ms inc | native ~23–35 s | native ~28–30 s | none / ~5 s frozen |
 | Toolchain | — | go | GraalVM | GraalVM + kotlinc | python (+pyinstaller) |
-| Conformance | 20/20 | 20/20 | 20/20 | 20/20 | 20/20 |
+| Conformance | 21/21 | 21/21 | 21/21 | 21/21 | 21/21 |
 
 ### Recommendation
 

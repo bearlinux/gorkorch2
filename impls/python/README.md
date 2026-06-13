@@ -23,10 +23,10 @@ Pinned `PyYAML==6.0.3` (latest).
 
 ```bash
 bash impls/python/deps.sh fetch                       # venv (once)
-bash conformance/run.sh "$PWD/impls/python/gork"      # source form, 20/20
+bash conformance/run.sh "$PWD/impls/python/gork"      # source form, 21/21
 
 bash impls/python/deps.sh native                      # PyInstaller onefile -> dist/gork.bin
-bash conformance/run.sh "$PWD/impls/python/dist/gork.bin"   # frozen binary, 20/20
+bash conformance/run.sh "$PWD/impls/python/dist/gork.bin"   # frozen binary, 21/21
 ```
 
 ## Five-way scorecard (full surface + all gaps closed; measured 2026-06-13)
@@ -38,7 +38,7 @@ bash conformance/run.sh "$PWD/impls/python/dist/gork.bin"   # frozen binary, 20/
 | Cold start `gork list` p50 | ~4.7 ms | ~3.8 ms | ~3.7 ms | ~3.7 ms | **~32 ms src / ~74 ms frozen** |
 | LOC (9 cmds + 3 adapters + gaps) | 829 | 1435 | 1147 | 750 | 885 |
 | Build | none | ~2.2 s | native ~23–35 s | native ~28–30 s | none (src) / ~5 s frozen |
-| Conformance | 20/20 | 20/20 | 20/20 | 20/20 | 20/20 (both forms) |
+| Conformance | 21/21 | 21/21 | 21/21 | 21/21 | 21/21 (both forms) |
 
 ### What Python showed
 

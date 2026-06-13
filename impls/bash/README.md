@@ -47,7 +47,7 @@ bash conformance/run.sh /path/to/gork   # point at any impl (Go/Java reuse this)
 
 The suite stands up a private-socket tmux server + a throwaway git repo and
 drives the real worktree+tmux lifecycle against a **stub runtime**, so it needs
-no live model. 20 cases cover every command, exit code, adapter, and the closed
+no live model. 21 cases cover every command, exit code, adapter, and the closed
 MUST/SHOULD gaps (hook, env precedence, config runtime, reap, mem-cap, etc.).
 
 Real-model smoke (manual, spawns a live runtime — billed):

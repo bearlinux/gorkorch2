@@ -43,10 +43,19 @@ func layerPath(name, role, rolesDir, worktree string, cfg *config) string {
 	}
 }
 
-// Lines "    name|path|yes|no" per configured layer (for --dry-run).
+// Selected layers for a role: per-role .roles.<role>.layers overrides global
+// .layers (include by listing, exclude by omitting). (SPEC §3.1 selection)
+func layersFor(role string, cfg *config) []string {
+	if l := cfg.list("roles", role, "layers"); len(l) > 0 {
+		return l
+	}
+	return cfg.list("layers")
+}
+
+// Lines "    name|path|yes|no" per selected layer (for --dry-run).
 func composePlan(role, rolesDir, worktree string, cfg *config) []string {
 	var out []string
-	for _, name := range cfg.list("layers") {
+	for _, name := range layersFor(role, cfg) {
 		p := layerPath(name, role, rolesDir, worktree, cfg)
 		if p != "" && fileExists(p) {
 			out = append(out, "    "+name+"|"+p+"|yes")
@@ -64,7 +73,7 @@ func composePlan(role, rolesDir, worktree string, cfg *config) []string {
 func composeString(role, rolesDir, worktree string, cfg *config) string {
 	var b strings.Builder
 	first := true
-	for _, name := range cfg.list("layers") {
+	for _, name := range layersFor(role, cfg) {
 		p := layerPath(name, role, rolesDir, worktree, cfg)
 		if p == "" || !fileExists(p) {
 			continue

@@ -5,7 +5,17 @@ city: mycity                       # names the shared tmux session
 city_dir: ~/.local/share/gork      # mirrors/ + worktrees/ live under here
 default_runtime: claude-code
 fallback_runtime: claude-code
-layers: [user, city, role, repo]   # prompt composition order (general -> specific)
+# Prompt layers: which files compose the system prompt, in order (general ->
+# specific). This list IS the selection — a layer is INCLUDED by listing it and
+# EXCLUDED by omitting it. Default order: user -> city -> role -> rig/repo.
+layers: [user, city, role, repo]
+
+# A role may override the selection (more-specific wins) to include/exclude
+# layers — e.g. a planning role that drops the repo layer, or a minimal role
+# that uses only its own prompt:
+#   roles:
+#     architect: { layers: [user, city, role] }   # exclude repo
+#     polecat:   { layers: [role, repo] }          # exclude user + city
 
 # Optional explicit paths for the user/city prompt layers:
 # layer_files:

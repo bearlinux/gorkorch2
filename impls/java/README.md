@@ -30,8 +30,8 @@ bash impls/java/deps.sh fetch          # once
 bash impls/java/build.sh classes       # fast: javac -> classes/ (dev)
 bash impls/java/build.sh native        # javac + native-image -> ./gork (~23s)
 
-bash conformance/run.sh "$PWD/impls/java/gork"      # native, full suite 20/20
-bash conformance/run.sh "$PWD/impls/java/gork-jvm"  # JVM launcher, 20/20
+bash conformance/run.sh "$PWD/impls/java/gork"      # native, full suite 21/21
+bash conformance/run.sh "$PWD/impls/java/gork-jvm"  # JVM launcher, 21/21
 ```
 
 ## Five-way scorecard (full surface + all gaps closed; measured 2026-06-13)
@@ -43,7 +43,7 @@ bash conformance/run.sh "$PWD/impls/java/gork-jvm"  # JVM launcher, 20/20
 | Cold start, `gork list` p50 | ~4.7 ms | ~3.8 ms | **~3.7 ms** | ~3.7 ms | ~32/74 ms |
 | LOC (9 cmds + 3 adapters + gaps) | 829 | 1435 | **1147** | 750 | 885 |
 | Build | none | `go build` (~2.2 s) | **`javac`+native-image (~23–35 s)** | native ~28–30 s | none / ~5 s frozen |
-| Conformance | 20/20 | 20/20 | 20/20 (native+JVM) | 20/20 | 20/20 |
+| Conformance | 21/21 | 21/21 | 21/21 (native+JVM) | 21/21 | 21/21 |
 
 ### What the JVM contender proved
 

@@ -269,9 +269,15 @@ def layer_path(name, role, roles_dir, worktree):
     return expand_tilde(p) if p else ""
 
 
+# Per-role .roles.<role>.layers overrides global .layers (include by listing,
+# exclude by omitting). (SPEC §3.1 selection)
+def _layers_for(role):
+    return cfg_list("roles", role, "layers") or cfg_list("layers")
+
+
 def compose_plan(role, roles_dir, worktree):
     out = []
-    for name in cfg_list("layers"):
+    for name in _layers_for(role):
         p = layer_path(name, role, roles_dir, worktree)
         if p and file_exists(p):
             out.append(f"    {name}|{p}|yes")
@@ -282,7 +288,7 @@ def compose_plan(role, roles_dir, worktree):
 
 def compose_string(role, roles_dir, worktree):
     parts = []
-    for name in cfg_list("layers"):
+    for name in _layers_for(role):
         p = layer_path(name, role, roles_dir, worktree)
         if not p or not file_exists(p):
             continue

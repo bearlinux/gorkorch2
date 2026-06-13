@@ -24,7 +24,7 @@ a transitive *test-only* dep of yaml.v3, not compiled into `gork`.
 
 ```bash
 bash impls/go/build.sh                              # materializes embedded config (//go:embed), then go build -> ./gork
-bash conformance/run.sh "$PWD/impls/go/gork"        # full suite 20/20
+bash conformance/run.sh "$PWD/impls/go/gork"        # full suite 21/21
 ```
 
 ## Five-way scorecard (full surface + all gaps closed; measured 2026-06-13)
@@ -36,7 +36,7 @@ bash conformance/run.sh "$PWD/impls/go/gork"        # full suite 20/20
 | Cold start, `gork list` p50 | ~4.7 ms | **~3.8 ms** | ~3.7 ms | ~3.7 ms | ~32/74 ms |
 | LOC (9 cmds + 3 adapters + gaps) | 829 | 1435 | 1147 | 750 | 885 |
 | Build | none | **`go build` (~2.2 s)** | native ~23–35 s | native ~28–30 s | none / ~5 s frozen |
-| Conformance | 20/20 | 20/20 | 20/20 | 20/20 | 20/20 |
+| Conformance | 21/21 | 21/21 | 21/21 | 21/21 | 21/21 |
 
 ### Why Go is the production recommendation
 

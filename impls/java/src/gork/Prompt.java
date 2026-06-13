@@ -38,9 +38,16 @@ public final class Prompt {
         }
     }
 
+    // Selected layers for a role: per-role .roles.<role>.layers overrides the
+    // global .layers (include by listing, exclude by omitting). (SPEC §3.1)
+    static List<String> layersFor(String role) {
+        List<String> l = Cfg.list("roles", role, "layers");
+        return l.isEmpty() ? Cfg.list("layers") : l;
+    }
+
     static List<String> composePlan(String role, String rolesDir, String worktree) {
         List<String> out = new ArrayList<>();
-        for (String name : Cfg.list("layers")) {
+        for (String name : layersFor(role)) {
             String p = layerPath(name, role, rolesDir, worktree);
             if (!p.isEmpty() && fileExists(p)) {
                 out.add("    " + name + "|" + p + "|yes");
@@ -55,7 +62,7 @@ public final class Prompt {
     static String composeString(String role, String rolesDir, String worktree) {
         StringBuilder b = new StringBuilder();
         boolean first = true;
-        for (String name : Cfg.list("layers")) {
+        for (String name : layersFor(role)) {
             String p = layerPath(name, role, rolesDir, worktree);
             if (p.isEmpty() || !fileExists(p)) continue;
             try {

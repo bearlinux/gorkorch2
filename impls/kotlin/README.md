@@ -27,8 +27,8 @@ bash impls/kotlin/deps.sh fetch         # once (jar + kotlinc)
 bash impls/kotlin/build.sh classes      # kotlinc -> classes/ (dev, ~4.8s)
 bash impls/kotlin/build.sh native       # kotlinc + native-image -> ./gork (~28s)
 
-bash conformance/run.sh "$PWD/impls/kotlin/gork"      # native, full suite 20/20
-bash conformance/run.sh "$PWD/impls/kotlin/gork-jvm"  # JVM launcher, 20/20
+bash conformance/run.sh "$PWD/impls/kotlin/gork"      # native, full suite 21/21
+bash conformance/run.sh "$PWD/impls/kotlin/gork-jvm"  # JVM launcher, 21/21
 ```
 
 ## Five-way scorecard (full surface + all gaps closed; measured 2026-06-13)
@@ -41,7 +41,7 @@ bash conformance/run.sh "$PWD/impls/kotlin/gork-jvm"  # JVM launcher, 20/20
 | LOC (9 cmds + 3 adapters + gaps) | 829 | 1435 | 1147 | **750** | 885 |
 | Build | none | ~2.2 s cold / 30 ms inc | native ~23–35 s | native ~28–30 s / classes ~4.8 s | none / ~5 s frozen |
 | Toolchain | — | go | GraalVM | GraalVM **+ kotlinc** | python (+ pyinstaller) |
-| Conformance | 20/20 | 20/20 | 20/20 | 20/20 | 20/20 |
+| Conformance | 21/21 | 21/21 | 21/21 | 21/21 | 21/21 |
 
 ### What the Kotlin contender showed
 
