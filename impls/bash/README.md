@@ -14,17 +14,17 @@ OS-package-manager CLIs only — **no** language-registry fetches:
 
 ## Install
 
-The binary is the dispatcher `bin/gork`. To let all three bake-off impls coexist
-on one box, install it under a language-suffixed name and symlink it to `gork`
-for use:
+The whole implementation is a **single script**, `impls/bash/gork` (756 lines).
+To let all three bake-off impls coexist on one box, symlink it under a
+language-suffixed name and point `gork` at the active one:
 
 ```bash
-ln -s "$PWD/impls/bash/bin/gork" ~/.local/bin/gork-bash
+ln -s "$PWD/impls/bash/gork" ~/.local/bin/gork-bash
 ln -sf ~/.local/bin/gork-bash ~/.local/bin/gork   # the active impl
 ```
 
-`bin/gork` resolves through symlinks, so `lib/` is always found relative to the
-real script.
+`gork` resolves through symlinks, so its `config/` dir is found relative to the
+real script regardless of how it's linked onto PATH.
 
 ## Configure
 
@@ -56,18 +56,22 @@ Real-model smoke (manual, spawns a live runtime — billed):
 GORK_CONFIG=~/.config/gork/city.yaml conformance/smoke-real.sh --runtime claude-code
 ```
 
-## Scorecard (bash, measured 2026-06-12)
+## Scorecard (bash, measured 2026-06-12/13)
 
 | Metric | Value |
 |---|---|
-| Impl LOC | 765 (full surface) |
+| Impl LOC | 756 (full surface, **single file**) |
 | Conformance LOC | 405 (shared, language-neutral) |
 | Cold start, `gork list` p50 | ~4.7 ms |
-| Deploy artifact | the source tree; needs `bash≥4 git tmux yq jq` present |
+| Deploy artifact | one script; needs `bash≥4 git tmux yq jq` present |
+
+Notably the densest impl: 756 lines for the full 9-command + 3-adapter surface,
+vs Go's 1319 and Java's ~1150 for the same surface — the shell-out terseness
+bash is built for.
 
 ## Findings
 
-- **macOS bash 3.2.** macOS ships bash 3.2 (no `declare -A`); `bin/gork` hard-fails
+- **macOS bash 3.2.** macOS ships bash 3.2 (no `declare -A`); `gork` hard-fails
   with an actionable message (`brew install bash`). This is the predicted
   friction point for the scripting baseline.
 - **`set -e` foot-guns.** Three real bugs during the build were `set -e`

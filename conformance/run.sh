@@ -3,7 +3,7 @@
 # (default: the bash impl; pass a path to any `gork` binary to test Go/Java).
 set -uo pipefail
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-IMPL_BIN=${1:-$ROOT/impls/bash/bin/gork}
+IMPL_BIN=${1:-$ROOT/impls/bash/gork}
 [[ -x "$IMPL_BIN" ]] || { echo "conformance: impl not executable: $IMPL_BIN" >&2; exit 2; }
 export ROOT IMPL_BIN
 

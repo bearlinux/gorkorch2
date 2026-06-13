@@ -1,0 +1,756 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# gork (bash) — single-file build. Resolves through symlinks so config/ is found
+# relative to the real script (the harness puts it on PATH as a symlink).
+_src=${BASH_SOURCE[0]}
+while [[ -h "$_src" ]]; do
+  _dir=$(cd -P -- "$(dirname -- "$_src")" && pwd); _src=$(readlink -- "$_src"); [[ "$_src" != /* ]] && _src="$_dir/$_src"
+done
+_here=$(cd -P -- "$(dirname -- "$_src")" && pwd)
+
+# ===== lib/core.sh =====
+# lib/core.sh — shared primitives. Source-once.
+set -o pipefail
+
+# Bash version guard (macOS ships 3.2; we require associative arrays).
+if (( BASH_VERSINFO[0] < 4 )); then
+  printf 'gork: requires bash >= 4 (found %s). On macOS: brew install bash.\n' \
+    "${BASH_VERSION}" >&2
+  exit 2
+fi
+
+# Exit codes (SPEC §2/§4). 1 is reserved and never assigned.
+readonly EXIT_OK=0 EXIT_GENERIC=2 EXIT_REFUSED=3 EXIT_NOTFOUND=4 EXIT_DRIFT=5
+
+warn() { printf 'gork: %s\n' "$*" >&2; }                 # human prose -> stderr
+log()  { [[ -n "${GORK_DEBUG:-}" ]] && printf 'gork: %s\n' "$*" >&2; return 0; }
+die()  { local code=$1; shift; warn "$*"; exit "$code"; }
+
+require_cmd() { command -v "$1" >/dev/null 2>&1 || die "$EXIT_GENERIC" "missing required tool: $1"; }
+
+# Minimal JSON string escaping for hand-built output (backslash + double-quote).
+json_escape() { local s=$1; s=${s//\\/\\\\}; s=${s//\"/\\\"}; printf '%s' "$s"; }
+
+# ===== lib/config.sh =====
+# lib/config.sh — yq-backed YAML config. Source-once.
+
+config_file(){ printf '%s' "${GORK_CONFIG:-$HOME/.config/gork/city.yaml}"; }
+
+# Scalar by yq path expr, e.g. config_get '.city' ; missing -> empty string.
+config_get(){ require_cmd yq; yq "$1 // \"\"" "$(config_file)" 2>/dev/null; }
+
+# Array elements (one per line), e.g. config_list '.layers'.
+config_list(){ require_cmd yq; yq "$1[]" "$(config_file)" 2>/dev/null; }
+
+# cli arg wins, else config path, else default.
+resolve(){
+  local cli=$1 path=$2 def=${3:-}
+  if [[ -n "$cli" ]]; then printf '%s' "$cli"; return; fi
+  local v; v=$(config_get "$path"); printf '%s' "${v:-$def}"
+}
+
+expand_tilde(){ local p=$1; [[ "$p" == "~"* ]] && p="${HOME}${p#\~}"; printf '%s' "$p"; }
+
+# ===== lib/naming.sh =====
+# lib/naming.sh — session naming. role names MUST NOT contain '_'; slug is
+# unrestricted; names parse on the FIRST '_'. Source-once.
+
+# Strip a redundant leading "<role>_" so polecat_polecat_* never forms.
+normalize_slug(){ local role=$1 slug=$2; printf '%s' "${slug#${role}_}"; }
+session_name(){ printf '%s_%s' "$1" "$2"; }            # role, slug -> role_slug
+parse_session(){ local s=$1; printf '%s %s' "${s%%_*}" "${s#*_}"; }  # -> "role slug"
+
+# ===== lib/tmux.sh =====
+# lib/tmux.sh — tmux wrappers. The shared city session lives on a private socket
+# ($GORK_TMUX_SOCKET) so tests don't collide with the operator's tmux. Source-once.
+
+_t(){ tmux -L "${GORK_TMUX_SOCKET:-default}" "$@"; }
+
+ensure_session(){
+  _t has-session -t "$GORK_CITY" 2>/dev/null || _t new-session -d -s "$GORK_CITY" -n _placeholder
+}
+
+# index|name|pane_pid per live window (placeholder included; callers filter).
+list_windows(){ _t list-windows -t "$GORK_CITY" -F '#{window_index}|#{window_name}|#{pane_pid}' 2>/dev/null; }
+
+# Resolve the calling pane's window name via $TMUX_PANE. Uses plain tmux (the
+# in-pane $TMUX points at the right server) so it works regardless of socket.
+pane_window_name(){
+  [[ -n "${TMUX_PANE:-}" ]] || return 1
+  tmux display-message -p -t "$TMUX_PANE" '#{window_name}' 2>/dev/null
+}
+
+# Deliver text as a literal paste then a SEPARATE Enter (bracketed paste
+# absorbs an inline Enter). (SPEC §2.1)
+paste_inject(){
+  local target=$1 text=$2
+  _t send-keys -t "$target" -l -- "$text"
+  sleep 0.05
+  _t send-keys -t "$target" Enter
+}
+
+window_exists(){ _t list-windows -t "$GORK_CITY" -F '#{window_name}' 2>/dev/null | grep -qxF "$1"; }
+kill_window(){ _t kill-window -t "$1" 2>/dev/null; }
+capture_pane(){ _t capture-pane -t "$1" -p 2>/dev/null; }
+
+# Resolve a query to exactly one live window name. return 4=none, 3=ambiguous.
+resolve_window(){
+  local q=$1 names n
+  names=$(_t list-windows -t "$GORK_CITY" -F '#{window_name}' 2>/dev/null | grep -xF -- "$q" || true)
+  n=$(printf '%s' "$names" | grep -c . || true)
+  [[ "$n" -eq 0 ]] && return 4
+  [[ "$n" -gt 1 ]] && return 3
+  printf '%s' "$names"; return 0
+}
+
+# ===== lib/git.sh =====
+# lib/git.sh — city-dir mirror + detached agent worktrees. Source-once.
+# Agent worktrees are added against the city-dir mirror, never the main checkout,
+# so direct edits in main keep working exactly as before. (SPEC §4)
+
+mirror_path(){ printf '%s/mirrors/%s' "${GORK_CITY_DIR}" "$1"; }   # repo name
+
+# Clone the main checkout into the city-dir mirror (referencing main's objects).
+ensure_mirror(){
+  local repo=$1 main=$2 m; m=$(mirror_path "$repo")
+  if [[ ! -e "$m" ]]; then
+    mkdir -p "$(dirname "$m")"
+    git clone -q --reference "$main" "$main" "$m" 2>/dev/null \
+      || die "$EXIT_GENERIC" "mirror clone failed for $repo from $main"
+  fi
+  printf '%s' "$m"
+}
+
+# SHOULD FF-check the mirror before worktree create; non-fatal.
+ff_check(){ git -C "$1" fetch -q origin 2>/dev/null || true; return 0; }
+
+# Add a detached-HEAD worktree at the resolved SHA; verify HEAD, raise on drift.
+worktree_add_detached(){
+  local m=$1 wt=$2 ref=$3 sha
+  sha=$(git -C "$m" rev-parse --verify "${ref}^{commit}" 2>/dev/null) \
+    || sha=$(git -C "$m" rev-parse --verify "origin/${ref}^{commit}" 2>/dev/null) \
+    || die "$EXIT_GENERIC" "cannot resolve ref: $ref"
+  mkdir -p "$(dirname "$wt")"
+  git -C "$m" worktree add -q --detach "$wt" "$sha" 2>/dev/null \
+    || die "$EXIT_GENERIC" "git worktree add failed: $wt"
+  local got; got=$(git -C "$wt" rev-parse HEAD)
+  [[ "$got" == "$sha" ]] || die "$EXIT_DRIFT" "worktree HEAD drift: want $sha got $got"
+}
+
+worktree_remove(){
+  local m=$1 force=$2 wt=$3
+  git -C "$m" worktree remove ${force:+--force} "$wt" 2>/dev/null || true
+  git -C "$m" worktree prune 2>/dev/null || true
+}
+
+# Dirty = uncommitted tracked changes or untracked files, excluding gork's own
+# metadata (.gorkorch/, .stub-env). Used by kill to refuse without --force.
+is_dirty(){
+  local wt=$1 out
+  out=$(git -C "$wt" status --porcelain 2>/dev/null | grep -vE '\.gorkorch(/|$)|\.stub-env$' || true)
+  [[ -n "$out" ]]
+}
+
+# ===== lib/prompt.sh =====
+# lib/prompt.sh — system-prompt composition by plain concatenation of the
+# configured layer files (default order user -> city -> role -> rig/repo),
+# blank-line joined, no templating. (SPEC §3.2) Source-once.
+
+# Resolve a layer name to a single file path (which may not exist).
+layer_path(){
+  local name=$1 role=$2 roles_dir=$3 worktree=$4 p
+  case "$name" in
+    role) printf '%s/%s/agents.md' "$roles_dir" "$role";;
+    repo) printf '%s/AGENTS.md' "$worktree";;
+    user) p=$(config_get '.layer_files.user'); [[ -n "$p" ]] && expand_tilde "$p" || printf '%s/user.agents.md' "$HOME/.config/gork";;
+    city) p=$(config_get '.layer_files.city'); [[ -n "$p" ]] && expand_tilde "$p" || printf '%s/city.agents.md' "${GORK_CITY_DIR:-.}";;
+    *)    p=$(config_get ".layer_files.$name"); [[ -n "$p" ]] && expand_tilde "$p";;
+  esac
+}
+
+# Print "name|path|yes|no" per configured layer (for --dry-run).
+compose_plan(){
+  local role=$1 roles_dir=$2 worktree=$3 name path
+  while read -r name; do
+    [[ -z "$name" ]] && continue
+    path=$(layer_path "$name" "$role" "$roles_dir" "$worktree")
+    if [[ -n "$path" && -f "$path" ]]; then printf '    %s|%s|yes\n' "$name" "$path"
+    else printf '    %s|%s|no\n' "$name" "${path:-<none>}"; fi
+  done < <(config_list '.layers')
+}
+
+# Concatenate present layers (blank-line joined) into out_path. Absent layers
+# are skipped silently.
+compose_prompt(){
+  local role=$1 roles_dir=$2 worktree=$3 out=$4 name path first=1
+  mkdir -p "$(dirname "$out")"; : > "$out"
+  while read -r name; do
+    [[ -z "$name" ]] && continue
+    path=$(layer_path "$name" "$role" "$roles_dir" "$worktree")
+    [[ -n "$path" && -f "$path" ]] || continue
+    [[ $first -eq 1 ]] || printf '\n' >> "$out"
+    first=0
+    cat "$path" >> "$out"
+  done < <(config_list '.layers')
+}
+
+# ===== lib/classify.sh =====
+# lib/classify.sh — runtime-aware pane state. Source-once.
+# Returns 'running' (mid-turn) or 'idle'. End-of-turn / waiting footers count as
+# idle even if an activity verb appears earlier in the buffer (idle patterns are
+# tested before mid-turn patterns). (SPEC §2.7, §2.2)
+
+pane_state(){
+  local session=$1 runtime=${2:-} cap p
+  [[ -n "$runtime" ]] || runtime=$(config_get .default_runtime)
+  cap=$(capture_pane "$session" || true)
+  [[ -n "$cap" ]] || { printf 'idle'; return 0; }
+  while read -r p; do
+    [[ -z "$p" ]] && continue
+    case "$cap" in *"$p"*) printf 'idle'; return 0;; esac
+  done < <(config_list ".runtimes.\"$runtime\".idle_patterns")
+  while read -r p; do
+    [[ -z "$p" ]] && continue
+    case "$cap" in *"$p"*) printf 'running'; return 0;; esac
+  done < <(config_list ".runtimes.\"$runtime\".midturn_patterns")
+  printf 'idle'; return 0
+}
+
+# ===== lib/runtime/claude_code.sh =====
+# lib/runtime/claude_code.sh — claude-code adapter. Source-once.
+# No ~/.claude.json mutation (removed from SPEC): trust is handled in-pane by
+# cc_post_spawn auto-accepting the bypass-permissions dialog.
+
+cc_prompt_path(){ printf '%s/.gorkorch/.spawn/system-prompt.md' "$1"; }   # worktree
+
+# Build RT_ARGV (global). Launch binary from config (.runtimes.claude-code.bin),
+# default 'claude'. First turn is delivered by paste-inject (SPEC §2.1), not argv.
+cc_build_argv(){
+  local session=$1 prompt=$2 model=$3 bin settings
+  bin=$(config_get '.runtimes.claude-code.bin'); bin=${bin:-claude}
+  settings=$(config_get '.runtimes.claude-code.settings')
+  RT_ARGV=("$bin" --dangerously-skip-permissions --disallowedTools AskUserQuestion)
+  [[ -n "$settings" ]] && RT_ARGV+=(--settings "$(expand_tilde "$settings")")
+  RT_ARGV+=(--name "$session" --append-system-prompt-file "$prompt")
+  [[ -n "$model" ]] && RT_ARGV+=(--model "$model")
+  return 0   # never let the trailing [[ ]] && ... leak a nonzero status under set -e
+}
+
+# Extra window env: keep cross-pane capture from misreading ghost-text. (SPEC)
+cc_env(){ printf 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false\n'; }
+
+# Poll the pane for the bypass-permissions dialog and auto-accept; fail open
+# with a WARN on timeout. Timeout overridable for tests via env.
+cc_post_spawn(){
+  local session=$1 timeout=${GORK_AUTOACCEPT_TIMEOUT:-15} i iters cap
+  iters=$(( timeout * 5 ))
+  for (( i=0; i<iters; i++ )); do
+    cap=$(_t capture-pane -t "$session" -p 2>/dev/null || true)
+    case "$cap" in
+      *"bypass permissions"*|*"Bypass Permissions"*|*"Do you want to proceed"*)
+        _t send-keys -t "$session" '2' Enter 2>/dev/null; return 0;;
+    esac
+    sleep 0.2
+  done
+  warn "claude bypass-permissions dialog not seen within ${timeout}s (continuing)"
+  return 0
+}
+
+# ===== lib/runtime/cursor.sh =====
+# lib/runtime/cursor.sh — cursor adapter. Source-once.
+# Prompt is delivered as a cursor rule (.cursor/rules/role.md, alwaysApply:true);
+# launch the bare cursor-agent TUI (never -p/headless). (SPEC §3.3)
+
+cursor_prompt_path(){ printf '%s/.cursor/rules/role.md' "$1"; }   # worktree
+
+cursor_write_prompt(){
+  local role=$1 roles_dir=$2 worktree=$3 path=$4 tmp
+  mkdir -p "$(dirname "$path")"
+  tmp=$(mktemp); compose_prompt "$role" "$roles_dir" "$worktree" "$tmp"
+  { printf -- '---\nalwaysApply: true\n---\n\n'; cat "$tmp"; } > "$path"
+  rm -f "$tmp"
+}
+
+cursor_build_argv(){
+  local session=$1 prompt=$2 model=$3 bin
+  bin=$(config_get '.runtimes.cursor.bin'); bin=${bin:-cursor-agent}
+  RT_ARGV=("$bin")                       # bare TUI; prompt comes from the rule file
+  [[ -n "$model" ]] && RT_ARGV+=(--model "$model")
+  return 0
+}
+
+# Pre-trust the workspace (per-project marker; root overridable for tests).
+cursor_post_spawn(){
+  local session=$1 worktree=${2:-} root san
+  root="${GORK_CURSOR_ROOT:-$HOME/.cursor}"
+  san=$(printf '%s' "$worktree" | tr '/ ' '__')
+  mkdir -p "$root/projects/$san" 2>/dev/null && : > "$root/projects/$san/.workspace-trusted" 2>/dev/null
+  return 0
+}
+
+# ===== lib/runtime/opencode.sh =====
+# lib/runtime/opencode.sh — opencode adapter. Source-once.
+# Prompt is delivered as a generated agent definition (.opencode/agents/<role>.md)
+# plus an opencode.json (permission.question: deny + external dir allowlist);
+# launch `opencode --agent <role>` (no skip-permissions flag). (SPEC §3.3)
+
+oc_prompt_path(){
+  local wt=$1 sess role; sess=$(basename "$wt"); role=${sess%%_*}
+  printf '%s/.opencode/agents/%s.md' "$wt" "$role"
+}
+
+oc_write_prompt(){
+  local role=$1 roles_dir=$2 worktree=$3 path=$4
+  mkdir -p "$(dirname "$path")"
+  compose_prompt "$role" "$roles_dir" "$worktree" "$path"
+  cat > "$worktree/opencode.json" <<'JSON'
+{
+  "permission": { "question": "deny" },
+  "external_directory": []
+}
+JSON
+}
+
+oc_build_argv(){
+  local session=$1 prompt=$2 model=$3 bin role
+  bin=$(config_get '.runtimes.opencode.bin'); bin=${bin:-opencode}
+  role=${session%%_*}
+  RT_ARGV=("$bin" --agent "$role")
+  [[ -n "$model" ]] && RT_ARGV+=(--model "$model")
+  return 0
+}
+
+# ===== commands/spawn.sh =====
+# commands/spawn.sh — create a worktree + tmux window + runtime session.
+
+# --- runtime adapter dispatch (filename uses '_', fn prefix per runtime) ---
+_rt_file(){ printf '%s' "${1//-/_}"; }
+_rt_pfx(){ case "$1" in claude-code) printf cc;; cursor) printf cursor;; opencode) printf oc;; *) printf '%s' "${1//-/_}";; esac; }
+_rt_source(){ declare -F "$(_rt_pfx "$1")_build_argv" >/dev/null; }
+_rt_prompt_path(){ "$(_rt_pfx "$1")_prompt_path" "$2"; }
+_rt_build_argv(){ "$(_rt_pfx "$1")_build_argv" "$2" "$3" "$4"; }
+_rt_env(){ local f="$(_rt_pfx "$1")_env"; declare -F "$f" >/dev/null && "$f" "$2" || true; }
+_rt_post_spawn(){ local f="$(_rt_pfx "$1")_post_spawn"; declare -F "$f" >/dev/null && "$f" "$2" "$3" || true; }
+# Per-runtime prompt delivery (file format/frontmatter differs; SPEC §3.3).
+# Falls back to plain concatenation when the adapter has no special format.
+_rt_write_prompt(){
+  local f="$(_rt_pfx "$1")_write_prompt"
+  if declare -F "$f" >/dev/null; then "$f" "$2" "$3" "$4" "$5"; else compose_prompt "$2" "$3" "$4" "$5"; fi
+}
+
+cmd_spawn(){
+  require_cmd git; require_cmd tmux
+
+  local role=${1:-}; local slug_in=${2:-}
+  [[ -n "$role" && -n "$slug_in" ]] || die "$EXIT_GENERIC" "usage: gork spawn <role> <slug>"
+  shift 2 || true
+  [[ "$role" == *_* ]] || true
+  [[ "$role" == *_* ]] && die "$EXIT_GENERIC" "role name must not contain '_': $role"
+
+  local cli_repo="" cli_branch="" cli_first="" cli_roles_dir="" cli_runtime="" cli_model=""
+  local dry=0 reuse=0 switch=0 input_wait=""
+  local -a cli_envs=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --repo) cli_repo=$2; shift 2;;
+      --branch) cli_branch=$2; shift 2;;
+      --first-action) cli_first=$2; shift 2;;
+      --roles-dir) cli_roles_dir=$2; shift 2;;
+      --runtime) cli_runtime=$2; shift 2;;
+      --model) cli_model=$2; shift 2;;
+      --input-wait-timeout) input_wait=$2; shift 2;;
+      --env) cli_envs+=("$2"); shift 2;;
+      --switch) switch=1; shift;;
+      --dry-run) dry=1; shift;;
+      --reuse-worktree) reuse=1; shift;;
+      *) die "$EXIT_GENERIC" "unknown spawn option: $1";;
+    esac
+  done
+
+  local slug session; slug=$(normalize_slug "$role" "$slug_in"); session=$(session_name "$role" "$slug")
+
+  # Resolve deployment values (cli > config > default).
+  local repo repo_path main branch runtime model first_turn roles_dir city_dir worktree
+  repo=$(resolve "$cli_repo" '.default_repo' '')
+  [[ -n "$repo" ]] || die "$EXIT_GENERIC" "no repo: pass --repo or set .default_repo"
+  repo_path=$(config_get ".repos.\"$repo\".path"); main=$(expand_tilde "$repo_path")
+  [[ -n "$main" ]] || die "$EXIT_GENERIC" "repo path unknown for: $repo"
+  branch=$(resolve "$cli_branch" ".repos.\"$repo\".default_branch" master)
+  runtime=$(resolve "$cli_runtime" ".roles.\"$role\".runtime" "$(config_get .default_runtime)")
+  [[ -n "$runtime" ]] || runtime=$(config_get .fallback_runtime)
+  local model_in=$cli_model
+  [[ -z "$model_in" ]] && model_in=$(config_get ".roles.\"$role\".model")
+  if [[ -n "$model_in" ]]; then local r; r=$(config_get ".models.\"$model_in\""); model=${r:-$model_in}; else model=""; fi
+  first_turn=$cli_first
+  [[ -z "$first_turn" ]] && first_turn=$(config_get ".roles.\"$role\".first_turn")
+  [[ -z "$first_turn" ]] && first_turn="Follow your role prompt."
+  roles_dir=${cli_roles_dir:-$_here/config/roles}
+  city_dir=${GORK_CITY_DIR:-$(expand_tilde "$(config_get .city_dir)")}
+  worktree="$city_dir/worktrees/$session"
+
+  _rt_source "$runtime" || die "$EXIT_GENERIC" "unknown runtime: $runtime"
+  local prompt_path; prompt_path=$(_rt_prompt_path "$runtime" "$worktree")
+
+  # --- collision checks (no session side effects, so --dry-run stays clean) ---
+  if window_exists "$session"; then die "$EXIT_GENERIC" "tmux window already exists: $session"; fi
+  if [[ -d "$worktree" && $reuse -eq 0 ]]; then die "$EXIT_GENERIC" "worktree exists (use --reuse-worktree): $worktree"; fi
+
+  # --- dry-run: print the plan, touch nothing ---
+  if [[ $dry -eq 1 ]]; then
+    printf 'plan: spawn %s %s\n' "$role" "$slug"
+    printf '  session:    %s\n' "$session"
+    printf '  repo:       %s (%s)\n' "$repo" "$main"
+    printf '  branch:     %s\n' "$branch"
+    printf '  worktree:   %s\n' "$worktree"
+    printf '  runtime:    %s\n' "$runtime"
+    printf '  model:      %s\n' "${model:-(default)}"
+    printf '  first turn: %s\n' "$first_turn"
+    printf '  env:        AGENT_ROLE=%s AGENT_SLUG=%s AGENT_SESSION=%s AGENT_CITY=%s\n' \
+      "$role" "$slug" "$session" "${GORK_CITY:-}"
+    printf '  prompt (%s):\n' "$prompt_path"
+    printf '  prompt layers:\n'
+    compose_plan "$role" "$roles_dir" "$worktree"
+    return 0
+  fi
+
+  # --- create worktree (or reuse) ---
+  local mirror; mirror=$(ensure_mirror "$repo" "$main")
+  ff_check "$mirror"
+  if [[ $reuse -eq 1 ]]; then
+    [[ -d "$worktree" ]] || die "$EXIT_GENERIC" "no worktree to reuse: $worktree"
+  else
+    worktree_add_detached "$mirror" "$worktree" "$branch" \
+      || { rm -rf "$worktree" 2>/dev/null; die "$EXIT_GENERIC" "worktree creation failed"; }
+  fi
+
+  # --- compose prompt (runtime decides file format/location) ---
+  _rt_write_prompt "$runtime" "$role" "$roles_dir" "$worktree" "$prompt_path"
+
+  # --- build window: identity env + adapter env + cli env, then runtime argv ---
+  ensure_session
+  local -a nw=(new-window -d -t "$GORK_CITY" -n "$session" -c "$worktree")
+  nw+=(-e "AGENT_ROLE=$role" -e "AGENT_SLUG=$slug" -e "AGENT_SESSION=$session" -e "AGENT_CITY=${GORK_CITY:-}")
+  local kv
+  while IFS= read -r kv; do [[ -n "$kv" ]] && nw+=(-e "$kv"); done < <(_rt_env "$runtime" "$worktree")
+  local e; for e in "${cli_envs[@]:-}"; do [[ -n "$e" ]] && nw+=(-e "$e"); done
+
+  RT_ARGV=(); _rt_build_argv "$runtime" "$session" "$prompt_path" "$model"
+  local cmdstr; cmdstr=$(printf '%q ' "${RT_ARGV[@]}")
+  nw+=("$cmdstr")
+
+  # Enforce the tmux command-arg length limit (deliver prompt by file, not argv).
+  local total=0 a; for a in "${nw[@]}"; do total=$(( total + ${#a} + 1 )); done
+  (( total > ${TMUX_COMMAND_MAX_BYTES:-8192} )) \
+    && die "$EXIT_GENERIC" "tmux new-window command too long ($total bytes); reduce env/args"
+
+  _t "${nw[@]}" || { worktree_remove "$mirror" "" "$worktree"; die "$EXIT_GENERIC" "tmux new-window failed"; }
+
+  # --- post-spawn: in-pane trust, then deliver the first turn ---
+  _rt_post_spawn "$runtime" "$session" "$worktree"
+  paste_inject "$session" "$first_turn"
+
+  [[ $switch -eq 1 ]] && _t select-window -t "$session" 2>/dev/null || true
+  return 0
+}
+
+# ===== commands/send.sh =====
+# commands/send.sh — deliver a prompt to a running session via paste-inject.
+
+cmd_send(){
+  require_cmd tmux
+  local force=0; local -a pos=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --force-mid-turn) force=1; shift;;
+      --) shift; while [[ $# -gt 0 ]]; do pos+=("$1"); shift; done;;
+      -*) die "$EXIT_GENERIC" "unknown send option: $1";;
+      *) pos+=("$1"); shift;;
+    esac
+  done
+  local session=${pos[0]:-} text=${pos[1]:-}
+  [[ -n "$session" && -n "$text" ]] || die "$EXIT_GENERIC" "usage: gork send <session> <text>"
+
+  local win rc=0; win=$(resolve_window "$session") || rc=$?
+  if [[ $rc -ne 0 ]]; then die "$EXIT_NOTFOUND" "session not found or ambiguous: $session"; fi
+
+  local role _slug runtime
+  read -r role _slug <<<"$(parse_session "$win")"
+  runtime=$(config_get ".roles.\"$role\".runtime"); [[ -n "$runtime" ]] || runtime=$(config_get .default_runtime)
+
+  if [[ $force -eq 0 && "$(pane_state "$win" "$runtime")" == running ]]; then
+    local snip; snip=$(capture_pane "$win" | tr -s '\n' ' ' | tail -c 80)
+    die "$EXIT_REFUSED" "refused: $win is mid-turn ($snip); use --force-mid-turn"
+  fi
+
+  paste_inject "$win" "$text"
+}
+
+# ===== commands/list.sh =====
+# commands/list.sh — list live agent windows in the shared city session.
+
+cmd_list(){
+  require_cmd tmux
+  local output=table
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --output) output=${2:-table}; shift 2;;
+      --output=*) output=${1#*=}; shift;;
+      *) shift;;
+    esac
+  done
+
+  local session=${GORK_CITY:-$(config_get .city)}
+  local rows; rows=$(list_windows || true)
+
+  if [[ "$output" == json ]]; then
+    local items="" first=1 idx name pid
+    while IFS='|' read -r idx name pid; do
+      [[ -z "$idx" ]] && continue
+      [[ "$name" == "_placeholder" ]] && continue
+      [[ $first -eq 1 ]] || items+=","
+      first=0
+      items+=$(printf '{"index":%d,"name":"%s","pid":%d}' "$idx" "$(json_escape "$name")" "${pid:-0}")
+    done <<< "$rows"
+    printf '{"session":"%s","windows":[%s]}\n' "$(json_escape "$session")" "$items"
+  else
+    printf 'session: %s\n' "$session"
+    while IFS='|' read -r idx name pid; do
+      [[ -z "$idx" ]] && continue
+      [[ "$name" == "_placeholder" ]] && continue
+      printf '  %-3s %-24s (pid %s)\n' "$idx" "$name" "$pid"
+    done <<< "$rows"
+  fi
+}
+
+# ===== commands/kill.sh =====
+# commands/kill.sh — tear down a window and remove its worktree.
+
+cmd_kill(){
+  require_cmd tmux; require_cmd git
+  local force=0 all_stopped=0 cli_repo="" target=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --force) force=1; shift;;
+      --all-stopped) all_stopped=1; shift;;
+      --repo) cli_repo=$2; shift 2;;
+      -*) die "$EXIT_GENERIC" "unknown kill option: $1";;
+      *) target=$1; shift;;
+    esac
+  done
+
+  local repo mirror city_dir
+  repo=$(resolve "$cli_repo" .default_repo ""); mirror=$(mirror_path "$repo")
+  city_dir=${GORK_CITY_DIR:-$(expand_tilde "$(config_get .city_dir)")}
+
+  if [[ $all_stopped -eq 1 ]]; then
+    local name dead
+    while IFS='|' read -r name dead; do
+      [[ -z "$name" || "$name" == "_placeholder" ]] && continue
+      [[ "$dead" == "1" ]] || continue
+      worktree_remove "$mirror" force "$city_dir/worktrees/$name"
+      kill_window "$name"
+    done < <(_t list-windows -t "$GORK_CITY" -F '#{window_name}|#{pane_dead}' 2>/dev/null)
+    return 0
+  fi
+
+  [[ -n "$target" ]] || die "$EXIT_GENERIC" "usage: gork kill <session> | --all-stopped"
+  local win rc=0; win=$(resolve_window "$target") || rc=$?
+  [[ $rc -eq 4 ]] && die "$EXIT_NOTFOUND" "session not found: $target"
+  [[ $rc -ne 0 ]] && die "$EXIT_GENERIC" "ambiguous target: $target"
+
+  local wt="$city_dir/worktrees/$win"
+  if [[ $force -eq 0 ]] && is_dirty "$wt"; then
+    die "$EXIT_REFUSED" "refused: $win worktree has uncommitted work; use --force"
+  fi
+  worktree_remove "$mirror" force "$wt"
+  kill_window "$win"
+  return 0
+}
+
+# ===== commands/close.sh =====
+# commands/close.sh — close a window, removing its worktree first.
+# Self-close (no arg) resolves via $TMUX_PANE and MUST chdir out of the worktree
+# before `git worktree remove` (git refuses to remove the worktree you're in);
+# remove-before-kill because self-close dies with its own pane. (SPEC §2.5)
+
+cmd_close(){
+  require_cmd tmux; require_cmd git
+  local target=${1:-}
+
+  local win rc=0
+  if [[ -n "$target" ]]; then
+    win=$(resolve_window "$target") || rc=$?
+    if [[ $rc -eq 4 ]]; then die "$EXIT_NOTFOUND" "session not found: $target"; fi
+    if [[ $rc -ne 0 ]]; then die "$EXIT_REFUSED" "ambiguous target: $target"; fi
+  else
+    win=$(pane_window_name 2>/dev/null) || true
+    [[ -n "$win" && "$win" == *_* ]] || die "$EXIT_REFUSED" "cannot self-resolve calling window (\$TMUX_PANE)"
+  fi
+
+  local role _slug; read -r role _slug <<<"$(parse_session "$win")"
+  local persistent; persistent=$(config_get ".roles.\"$role\".persistent")
+
+  local city_dir worktree repo mirror
+  city_dir=${GORK_CITY_DIR:-$(expand_tilde "$(config_get .city_dir)")}
+  worktree="$city_dir/worktrees/$win"
+  repo=$(config_get .default_repo); mirror=$(mirror_path "$repo")
+
+  # chdir out so a self-close isn't standing inside the worktree being removed.
+  cd "${city_dir:-/}" 2>/dev/null || cd /
+
+  # Remove the worktree BEFORE killing the pane (close dies with its own pane on
+  # self-close). Ephemeral roles' worktrees go; persistent roles keep theirs.
+  if [[ "$persistent" != "true" ]]; then
+    worktree_remove "$mirror" force "$worktree"
+  fi
+  kill_window "$win"
+  return 0
+}
+
+# ===== commands/usage.sh =====
+# commands/usage.sh — probe Claude /usage in a throwaway tmux window; emit
+# single-line JSON of 5-hour + weekly remaining percentages. (SPEC §2.6)
+
+cmd_usage(){
+  require_cmd tmux
+  local timeout=10
+  while [[ $# -gt 0 ]]; do case "$1" in --timeout) timeout=$2; shift 2;; *) shift;; esac; done
+
+  local bin; bin=$(config_get '.runtimes.claude-code.bin'); bin=${bin:-claude}
+  ensure_session
+  local w="_usage_probe_$$"
+  _t new-window -d -t "$GORK_CITY" -n "$w" "$bin usage" \
+    || die "$EXIT_REFUSED" "couldn't launch claude for /usage probe"
+
+  local i cap=""
+  for (( i=0; i<timeout*5; i++ )); do
+    cap=$(capture_pane "$w" || true)
+    case "$cap" in *"5-hour"*|*"5h"*) break;; esac
+    sleep 0.2
+  done
+  cap=$(capture_pane "$w" || true)
+  kill_window "$w"
+
+  [[ -n "$cap" ]] || die "$EXIT_REFUSED" "couldn't reach Claude (no /usage output)"
+  local five week
+  five=$(printf '%s\n' "$cap" | grep -oE '5-?h(our)?[^%]*%' | grep -oE '[0-9]+%' | tr -d '%' | head -1)
+  week=$(printf '%s\n' "$cap" | grep -oE '[Ww]eek(ly)?[^%]*%' | grep -oE '[0-9]+%' | tr -d '%' | head -1)
+  [[ -n "$five" && -n "$week" ]] || die "$EXIT_GENERIC" "/usage format not recognized"
+  printf '{"five_hour_remaining_pct":%d,"weekly_remaining_pct":%d}\n' "$five" "$week"
+}
+
+# ===== commands/watch.sh =====
+# commands/watch.sh — block-poll list for one window; a foreground building
+# block, never a daemon. Idle after K consecutive idle polls; --reap closes at
+# the threshold (gork close semantics, so persistent rules apply). (SPEC §2.7)
+
+cmd_watch(){
+  require_cmd tmux
+  local interval=5 threshold=3 reap=0 win=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --interval) interval=$2; shift 2;;
+      --idle-threshold) threshold=$2; shift 2;;
+      --reap) reap=1; shift;;
+      -*) die "$EXIT_GENERIC" "unknown watch option: $1";;
+      *) win=$1; shift;;
+    esac
+  done
+  [[ -n "$win" ]] || die "$EXIT_GENERIC" "usage: gork watch <window>"
+  window_exists "$win" || die "$EXIT_NOTFOUND" "window not found at first poll: $win"
+
+  local role _slug runtime; read -r role _slug <<<"$(parse_session "$win")"
+  runtime=$(config_get ".roles.\"$role\".runtime"); [[ -n "$runtime" ]] || runtime=$(config_get .default_runtime)
+
+  local idle=0
+  while :; do
+    window_exists "$win" || return 0                # disappeared (or reaped elsewhere)
+    if [[ "$(pane_state "$win" "$runtime")" == idle ]]; then idle=$((idle+1)); else idle=0; fi
+    if [[ $reap -eq 1 && $idle -ge $threshold ]]; then
+      cmd_close "$win"
+      return 0
+    fi
+    sleep "$interval"
+  done
+}
+
+# ===== commands/whoami.sh =====
+# commands/whoami.sh — print the calling session's identity.
+
+cmd_whoami(){
+  local output=table
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --output) output=${2:-table}; shift 2;;
+      --output=*) output=${1#*=}; shift;;
+      *) shift;;
+    esac
+  done
+
+  local role slug session city
+  if [[ -n "${AGENT_ROLE:-}" && -n "${AGENT_SLUG:-}" ]]; then
+    role=$AGENT_ROLE; slug=$AGENT_SLUG
+    session=${AGENT_SESSION:-$(session_name "$role" "$slug")}
+    city=${AGENT_CITY:-${GORK_CITY:-}}
+  else
+    local wname; wname=$(pane_window_name 2>/dev/null) || true
+    [[ -z "$wname" || "$wname" != *_* ]] && die "$EXIT_NOTFOUND" "not inside a managed agent window"
+    read -r role slug <<<"$(parse_session "$wname")"
+    session=$wname; city=${GORK_CITY:-$(config_get .city)}
+  fi
+
+  if [[ "$output" == json ]]; then
+    printf '{"role":"%s","slug":"%s","session":"%s","city":"%s"}\n' \
+      "$(json_escape "$role")" "$(json_escape "$slug")" \
+      "$(json_escape "$session")" "$(json_escape "$city")"
+  else
+    printf 'role=%s slug=%s session=%s city=%s\n' "$role" "$slug" "$session" "$city"
+  fi
+}
+
+# ===== commands/setup.sh =====
+# commands/setup.sh — provision a city: deploy example configs/roles, set up the
+# repo mirror, optionally register city/rig. Idempotent. (SPEC §2.9)
+
+cmd_setup(){
+  local do_city=0 do_rig=0 runtime="" model=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --city) do_city=1; shift;;
+      --rig) do_rig=1; shift;;
+      --runtime) runtime=$2; shift 2;;
+      --model) model=$2; shift 2;;
+      *) shift;;
+    esac
+  done
+
+  command -v gork >/dev/null 2>&1 || warn "gork is not on PATH"
+
+  local city_dir; city_dir=${GORK_CITY_DIR:-$(expand_tilde "$(config_get .city_dir)")}
+  [[ -n "$city_dir" ]] || city_dir="$HOME/.local/share/gork"
+  mkdir -p "$city_dir/mirrors" "$city_dir/worktrees" "$city_dir/roles"
+
+  cp -n "$_here/config/city.example.yaml" "$city_dir/city.example.yaml" 2>/dev/null || true
+  cp -n "$_here/config/rig.example.yaml"  "$city_dir/rig.example.yaml"  2>/dev/null || true
+  cp -rn "$_here/config/roles/." "$city_dir/roles/" 2>/dev/null || true
+
+  local repo main; repo=$(config_get .default_repo)
+  if [[ -n "$repo" ]]; then
+    main=$(expand_tilde "$(config_get ".repos.\"$repo\".path")")
+    [[ -n "$main" && -d "$main" ]] && ensure_mirror "$repo" "$main" >/dev/null
+  fi
+
+  [[ $do_city -eq 1 ]] && warn "city registration into XDG config is optional; edit city.example.yaml and place it at \$GORK_CONFIG"
+  [[ $do_rig  -eq 1 ]] && warn "rig registration is optional; add the repo under .repos in your city config"
+
+  printf 'gork: setup complete in %s\n' "$city_dir" >&2
+  return 0
+}
+
+# ===== dispatch =====
+cmd=${1:-}; shift || true
+case "$cmd" in
+  spawn|send|list|kill|close|usage|watch|whoami|setup) "cmd_$cmd" "$@" ;;
+  -h|--help|"") printf 'usage: gork {spawn,send,list,kill,close,usage,watch,whoami,setup} ...\n' >&2; exit "${EXIT_GENERIC:-2}" ;;
+  *) printf 'gork: unknown command: %s\n' "$cmd" >&2; exit "${EXIT_GENERIC:-2}" ;;
+esac
