@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -76,7 +77,7 @@ func cmdSpawn(args []string) error {
 	if runtime == "" {
 		runtime = cfg.get("fallback_runtime")
 	}
-	rt, err := adapterFor(runtime)
+	rt, err := adapterFor(runtime, cfg)
 	if err != nil {
 		return err
 	}
@@ -131,6 +132,12 @@ func cmdSpawn(args []string) error {
 		fmt.Printf("  first turn: %s\n", firstTurn)
 		fmt.Printf("  env:        AGENT_ROLE=%s AGENT_SLUG=%s AGENT_SESSION=%s AGENT_CITY=%s\n",
 			role, slug, session, os.Getenv("GORK_CITY"))
+		if h := cfg.get("pre_spawn_hook"); h != "" {
+			fmt.Printf("  pre-spawn:  %s\n", h)
+		}
+		if mc := cfg.get("mem_cap"); mc != "" {
+			fmt.Printf("  mem cap:    %s (systemd-run)\n", mc)
+		}
 		fmt.Printf("  prompt (%s):\n", promptPath)
 		fmt.Printf("  prompt layers:\n")
 		for _, l := range composePlan(role, rolesDir, worktree, cfg) {
@@ -139,11 +146,21 @@ func cmdSpawn(args []string) error {
 		return nil
 	}
 
+	// §337 pre-spawn hook: runs before any side effects; abort -> exit 4.
+	if hook := cfg.get("pre_spawn_hook"); hook != "" {
+		c := exec.Command("bash", "-c", hook)
+		c.Env = append(os.Environ(),
+			"AGENT_ROLE="+role, "AGENT_SLUG="+slug, "AGENT_SESSION="+session, "AGENT_CITY="+os.Getenv("GORK_CITY"))
+		if c.Run() != nil {
+			return errf(4, "pre-spawn hook aborted: %s", hook)
+		}
+	}
+
 	mirror, err := ensureMirror(repo, main)
 	if err != nil {
 		return err
 	}
-	ffCheck(mirror)
+	ffCheck(mirror, branch)
 	if reuse {
 		if _, err := os.Stat(worktree); err != nil {
 			return errf(exGeneric, "no worktree to reuse: %s", worktree)
@@ -167,15 +184,28 @@ func cmdSpawn(args []string) error {
 		"AGENT_CITY=" + os.Getenv("GORK_CITY"),
 	}
 	env = append(env, rt.env()...)
-	env = append(env, cliEnvs...)
+	env = append(env, cfg.envLines("env")...)               // §344 city env
+	env = append(env, cfg.envLines("roles", role, "env")...) // role env (more specific)
+	env = append(env, cliEnvs...)                            // cli wins (applied last)
 
 	argv := rt.buildArgv(session, promptPath, model, cfg)
+	if mc := cfg.get("mem_cap"); mc != "" { // §381
+		if _, e := exec.LookPath("systemd-run"); e == nil {
+			argv = append([]string{"systemd-run", "--user", "--scope", "-p", "MemoryMax=" + mc, "--"}, argv...)
+		}
+	}
 	if err := newWindow(session, worktree, env, argv); err != nil {
 		worktreeRemove(mirror, "", worktree)
 		return err
 	}
 
+	if cfg.get("reap_placeholder") == "true" { // §370
+		_ = tCmd("kill-window", "-t", "_placeholder").Run()
+	}
 	rt.postSpawn(session, worktree)
+	if w, ok := rt.(interface{ waitInputReady(string, *config) }); ok { // §358
+		w.waitInputReady(session, cfg)
+	}
 	pasteInject(session, firstTurn)
 	if switchW {
 		_ = tCmd("select-window", "-t", session).Run()

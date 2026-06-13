@@ -31,7 +31,16 @@ func ensureMirror(repo, main string) (string, error) {
 	return m, nil
 }
 
-func ffCheck(m string) { _ = exec.Command("git", "-C", m, "fetch", "-q", "origin").Run() }
+// FF-check the mirror before worktree create (§366): fetch, then verify the
+// branch is fast-forwardable to origin; warn (non-fatal) if it diverged.
+func ffCheck(m, branch string) {
+	if exec.Command("git", "-C", m, "fetch", "-q", "origin").Run() != nil || branch == "" {
+		return
+	}
+	if exec.Command("git", "-C", m, "merge-base", "--is-ancestor", branch, "origin/"+branch).Run() != nil {
+		warn("mirror %s is not fast-forwardable to origin/%s (continuing)", branch, branch)
+	}
+}
 
 // Add a detached-HEAD worktree at the resolved SHA; verify HEAD, raise on drift.
 func worktreeAddDetached(m, wt, ref string) error {

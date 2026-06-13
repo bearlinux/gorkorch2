@@ -63,6 +63,19 @@ func (c *config) list(keys ...string) []string {
 	return out
 }
 
+// envLines navigates to a map and returns KEY=VALUE lines (§344 config env).
+func (c *config) envLines(keys ...string) []string {
+	m, ok := navigate(c.raw, keys).(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k, v := range m {
+		out = append(out, k+"="+scalar(v))
+	}
+	return out
+}
+
 func (c *config) resolve(cli, def string, keys ...string) string {
 	if cli != "" {
 		return cli

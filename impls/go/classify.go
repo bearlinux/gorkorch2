@@ -12,6 +12,12 @@ func paneState(session, runtime string, cfg *config) string {
 	if strings.TrimSpace(cap) == "" {
 		return "idle"
 	}
+	// Background-shell work (e.g. cursor) overrides an idle-looking prompt. (§374)
+	for _, p := range cfg.list("runtimes", runtime, "background_patterns") {
+		if p != "" && strings.Contains(cap, p) {
+			return "running"
+		}
+	}
 	for _, p := range cfg.list("runtimes", runtime, "idle_patterns") {
 		if p != "" && strings.Contains(cap, p) {
 			return "idle"

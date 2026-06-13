@@ -18,7 +18,7 @@ type adapter interface {
 	postSpawn(session, worktree string)
 }
 
-func adapterFor(name string) (adapter, error) {
+func adapterFor(name string, cfg *config) (adapter, error) {
 	switch name {
 	case "claude-code":
 		return ccAdapter{}, nil
@@ -26,9 +26,12 @@ func adapterFor(name string) (adapter, error) {
 		return cursorAdapter{}, nil
 	case "opencode":
 		return opencodeAdapter{}, nil
-	default:
-		return nil, errf(exGeneric, "unknown runtime: %s", name)
 	}
+	// §349: a non-built-in runtime is allowed if defined in config (bin present).
+	if bin := cfg.get("runtimes", name, "bin"); bin != "" {
+		return genericAdapter{name: name, bin: bin, promptFile: cfg.get("runtimes", name, "prompt_file"), args: cfg.list("runtimes", name, "args")}, nil
+	}
+	return nil, errf(exGeneric, "unknown runtime: %s", name)
 }
 
 func containsAny(s string, subs ...string) bool {
@@ -60,6 +63,11 @@ func (ccAdapter) buildArgv(session, prompt, model string, cfg *config) []string 
 		argv = append(argv, "--settings", expandTilde(s))
 	}
 	argv = append(argv, "--name", session, "--append-system-prompt-file", prompt)
+	for _, a := range cfg.list("runtimes", "claude-code", "extra_args") { // §353
+		if a != "" {
+			argv = append(argv, a)
+		}
+	}
 	if model != "" {
 		argv = append(argv, "--model", model)
 	}
@@ -146,3 +154,53 @@ func (opencodeAdapter) buildArgv(session, prompt, model string, cfg *config) []s
 }
 func (opencodeAdapter) env() []string              { return nil }
 func (opencodeAdapter) postSpawn(session, wt string) {}
+
+// §358: cursor polls for input-ready before the first turn (detected by spawn
+// via a type assertion, so it's not part of the adapter interface).
+func (cursorAdapter) waitInputReady(session string, cfg *config) {
+	pats := cfg.list("runtimes", "cursor", "input_ready_patterns")
+	if len(pats) == 0 {
+		return
+	}
+	timeout := 45
+	if v := os.Getenv("GORK_INPUT_WAIT_TIMEOUT"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			timeout = n
+		}
+	}
+	for i := 0; i < timeout*5; i++ {
+		cap := capturePane(session)
+		for _, p := range pats {
+			if p != "" && strings.Contains(cap, p) {
+				return
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// --- generic (config-defined) runtime (§349) ---
+type genericAdapter struct {
+	name, bin, promptFile string
+	args                  []string
+}
+
+func (g genericAdapter) promptPath(wt string) string {
+	pf := g.promptFile
+	if pf == "" {
+		pf = ".gorkorch/.spawn/system-prompt.md"
+	}
+	return filepath.Join(wt, pf)
+}
+func (g genericAdapter) writePrompt(role, rolesDir, wt, path string, cfg *config) error {
+	return composePrompt(role, rolesDir, wt, path, cfg)
+}
+func (g genericAdapter) buildArgv(session, prompt, model string, cfg *config) []string {
+	argv := append([]string{g.bin}, g.args...)
+	if model != "" {
+		argv = append(argv, "--model", model)
+	}
+	return argv
+}
+func (g genericAdapter) env() []string              { return nil }
+func (g genericAdapter) postSpawn(session, wt string) {}
