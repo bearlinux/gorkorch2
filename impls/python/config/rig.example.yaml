@@ -1,5 +1,0 @@
-# gork rig config — consumer-repo-specific overrides (N rigs per city).
-repo: myrepo
-path: /abs/path/to/checkout
-default_branch: master
-forge_url: https://git.example.com
