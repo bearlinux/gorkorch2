@@ -287,7 +287,30 @@ the **prompt-composition layering is exactly this split**:
   repo specific config: its paths, forge, workflows/formulas, roles, specific prompt additions.
 
 
-### 3.2 Example prompt delivery
+### 3.2 Composition algorithm
+
+The system prompt is a dumb concatenation — `cat`-equivalent. No templating
+or variable interpolation, ever: anything dynamic reaches the agent via the
+identity env (§2.1), and a fork wanting dynamic prompts generates layer
+files before spawn rather than teaching `<cli>` a template language.
+
+- The ordered layer list lives in city config; the spec fixes only the
+  default order: user → city → role → rig/repo (general to specific, most
+  specific last).
+- Each layer resolves to one file. The role layer is the fixed filename
+  `roles/<role>/agents.md`; other files in the role dir are supporting docs
+  the prompt may reference, never auto-included. The rig/repo layer is read
+  from the worktree content itself (example: `AGENTS.md`), so repo prompt
+  additions version with the branch the agent is on — not from the main
+  checkout.
+- A missing layer file is skipped silently; absent layers are the normal
+  case (example: a repo with no `AGENTS.md`). `--dry-run` and a spawn log
+  line list each layer path and whether it resolved.
+- Present layers are joined by blank lines with no added framing — what the
+  author wrote is what the agent reads. The result is written once to the
+  spawn artifact and handed to the runtime adapter (§3.3).
+
+### 3.3 Example prompt delivery
 
 - **claude-code:** written to `<worktree>/.gorkorch/.spawn/system-prompt.md`,
   passed as `--append-system-prompt-file`.
@@ -313,6 +336,10 @@ composed result.
 - MUST refuse to spawn (exit 2) when the worktree dir exists without `--reuse-worktree`, or when a tmux window of that name exists.
 - SHOULD support pre-spawn hook
 - MUST compose the system prompt and write it before handing a path to the runtime adapter.
+- MUST compose by plain concatenation of the configured layer files (default order user → city → role → rig/repo), blank-line joined, no templating or interpolation.
+- MUST resolve the role layer to the fixed filename `roles/<role>/agents.md`; other files in the role dir are never auto-included.
+- MUST skip absent layer files silently; `--dry-run` lists each layer path and whether it resolved.
+- SHOULD read the rig/repo layer from the worktree content (it versions with the branch), never from the main checkout.
 - MUST resolve the spawn model by precedence cli > config
 - MUST allow env cli and config overrides, config overrides should follow a precedence order preferring more specific over less
 - SHOULD best-effort remove a partially-created worktree when spawn aborts after worktree-add
