@@ -1,9 +1,46 @@
 # gork — Multi-Language PoC Bake-Off (design)
 
-- **Date:** 2026-06-12
-- **Status:** draft — pending meatbag review of this doc; scope revised 2026-06-12 per meatbag direction (full impl in Bash, vertical in Go, Java after; all three runtimes authorized for spawn testing)
+- **Date:** 2026-06-12 (design); outcome updated 2026-06-13
+- **Status:** built — see **§0 Final outcome**. Production pick pending meatbag lock.
 - **Source of truth:** [`SPEC.md`](../../../SPEC.md) — no implementation may invent behavior not in the spec.
 - **Decides:** which language to build the production `gork` in, while keeping ≥1 runner-up viable against the spec.
+
+## 0. Final outcome (2026-06-13)
+
+The bake-off ultimately built **five** implementations — Bash, Go, Java 25/GraalVM,
+**Kotlin/GraalVM, and Python** (the last two added during the run) — and every one
+was taken to the **full spec surface** (all 9 commands + all 3 runtime adapters)
+**plus the 9 closed MUST/SHOULD gaps**. The tiered "vertical" scope described in
+§1–§4 below was the *initial* plan; the Go/Java verticals were expanded to full and
+Kotlin/Python were added, so the per-impl vertical/deferred framing below is
+historical. All five pass the shared **20-case** conformance suite (and the manual
+real-spawn smoke), giving **~100% MUST / ~100% SHOULD** coverage at parity.
+
+### Corrected scorecard (full surface + all gaps; measured 2026-06-13)
+
+| Metric | bash | go | java (native) | kotlin (native) | python |
+|---|---|---|---|---|---|
+| Deploy artifact | source script | 3.96 MB binary | ~15 MB binary | ~15.7 MB binary | 8.5 MB frozen / source |
+| Runtime deps (beyond git/tmux) | `yq`, `bash≥4` | none | none | none | none (frozen) / `python3`+PyYAML |
+| Cold start `gork list` p50 | ~4.7 ms | ~3.8 ms | ~3.7 ms | ~3.7 ms | ~32 ms src / ~74 ms frozen |
+| LOC (9 cmds + 3 adapters + gaps) | 829 | 1435 | 1147 | **750** | 885 |
+| Build | none | ~2.2 s cold / 30 ms inc | native ~23–35 s | native ~28–30 s | none / ~5 s frozen |
+| Toolchain | — | go | GraalVM | GraalVM + kotlinc | python (+pyinstaller) |
+| Conformance | 20/20 | 20/20 | 20/20 | 20/20 | 20/20 |
+
+### Recommendation
+
+- **Production: Go** — smallest self-contained binary, fastest/simplest build,
+  single toolchain, startup tied for fastest, no `set -e`-class fragility.
+- **Most concise: Kotlin (750 LOC)** — ~35% less code than Java for the same
+  surface and the same ~3.7 ms native startup; the meatbag's stated lean, optimizing
+  for code-to-live-in over deploy/build cost. Costs a second toolchain + slowest build.
+- **Python** trails on startup (~32–74 ms vs ~3.7 ms) — fine unless tight-loop
+  latency matters.
+- **Hedge:** keep **Bash** as the synced reference/oracle (it seeded the suite and
+  is the most hot-fixable), or whichever runner-up the meatbag prefers.
+
+Production language + hedge are the meatbag's call (still open).
 
 ## 1. Objective
 
