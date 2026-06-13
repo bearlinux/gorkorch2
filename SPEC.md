@@ -32,7 +32,6 @@ placeholder the fork supplies from its own config:
 | `<prefix>` | an issue-tracker project prefix (opaque to `<cli>`) |
 | `<branch>` | a git branch / ref name |
 | `<slug>` | a short session identifier (often an issue id minus prefix) |
-| `<lens>` | a named review lens |
 | `<session>` | a live session name, `<role>-<slug>` |
 
 ### 0.2 MUST vs SHOULD
@@ -85,7 +84,7 @@ A spawn creates `<city-dir>/worktrees/<role>-<slug>/` (a detached-HEAD
 worktree added from the city's mirror of `<target-repo>`) + a tmux window in
 the shared `<city>` session + a runtime process (Claude Code / cursor /
 opencode) whose **system prompt is composed at spawn time** and whose
-**first user turn** carries the provided issue/task strings.
+**first user turn** is composed per §2.1.
 
 ---
 
@@ -124,12 +123,8 @@ options:
                             repo's default branch from deployment config.
   --issue ISSUE             Opaque issue id string pre-loaded into the first
                             turn; never resolved or validated by <cli>.
-  --task TASK               Free-text task for the first turn.
   --first-action TEXT       Prose injected as the session's first instruction.
                             Per-role defaults may come from city config.
-  --lens LENS               Reviewer lens-scoped dispatch: injects a first-turn
-                            'Review lens:' directive scoping the reviewer to ONE
-                            lens.
   --roles-dir DIR           Directory of role prompts. Default: <repo-root>/roles.
   --switch                  Jump the attached tmux client to the new window.
                             Default off (operator view preserved).
@@ -145,6 +140,16 @@ options:
   --reuse-worktree          Respawn into an existing worktree (death-respawn);
                             skips `git worktree add`; tmux window must be absent.
 ```
+
+**First-turn composition.** The first user turn is a deterministic
+concatenation of the provided pieces, blank-line joined, in fixed order: an
+`Issue: <issue>` block (when `--issue` is given; the label is part of the
+contract — role prompts may reference it), then the `--first-action` prose.
+`<cli>` never validates cross-flag coherence; the pieces are arbitrary text.
+When no flag is given, spawn falls back to the per-role default first turn
+from city config, then to the spec-fixed generic line "Follow your role
+prompt." — the first turn is always non-empty, delivered as a single
+paste-inject (literal text + separate Enter).
 
 **Exit codes:** `0` ok; `2` generic / name collision / model-unknown;
 `3` a protected main checkout has divergent local work; `4` pre-spawn hook
