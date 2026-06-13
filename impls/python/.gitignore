@@ -1,0 +1,6 @@
+/.venv
+/build
+/dist
+/gork.bin
+__pycache__/
+*.pyc

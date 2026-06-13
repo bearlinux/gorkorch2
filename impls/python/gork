@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Launcher for gork-python (source form). Resolves through symlinks (the harness
+# puts this on PATH as a symlink) and uses the venv python (with PyYAML) if built,
+# else system python3.
+src=${BASH_SOURCE[0]}
+while [[ -h "$src" ]]; do
+  d=$(cd -P -- "$(dirname -- "$src")" && pwd); src=$(readlink -- "$src"); [[ "$src" != /* ]] && src="$d/$src"
+done
+DIR=$(cd -P -- "$(dirname -- "$src")" && pwd)
+PY="$DIR/.venv/bin/python"
+[[ -x "$PY" ]] || PY=python3
+exec "$PY" "$DIR/gork.py" "$@"
