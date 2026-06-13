@@ -17,3 +17,6 @@ log()  { [[ -n "${GORK_DEBUG:-}" ]] && printf 'gork: %s\n' "$*" >&2; return 0; }
 die()  { local code=$1; shift; warn "$*"; exit "$code"; }
 
 require_cmd() { command -v "$1" >/dev/null 2>&1 || die "$EXIT_GENERIC" "missing required tool: $1"; }
+
+# Minimal JSON string escaping for hand-built output (backslash + double-quote).
+json_escape() { local s=$1; s=${s//\\/\\\\}; s=${s//\"/\\\"}; printf '%s' "$s"; }
