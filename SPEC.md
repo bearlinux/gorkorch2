@@ -196,11 +196,23 @@ Probe Claude `/usage` in a throwaway tmux window; emit single-line JSON of
 5-hour-window + weekly remaining percentages. Exit `0` parsed / `2` format
 changed / `3` couldn't reach Claude.
 
-### 2.7 `<cli> watch [--interval S] [--idle-threshold K] [--reap] [--respawn] <window>...`
+### 2.7 `<cli> watch [--interval S] [--idle-threshold K] [--reap] <window>`
 
-Block-poll `<cli> list`;
-exit 0 when a watched agent disappears.
-should have a config and reasonable defaults for store patterns that indicate an agent window is idle waiting for user input.
+Block-poll `<cli> list` for a single watched window; a blocking foreground
+tool (a building block callers compose), never a daemon.
+
+Idle detection reuses the runtime-aware pane classifier from `send`,
+inverted: the window is idle after `--idle-threshold` consecutive idle
+polls. Idle-detection patterns ("waiting for user input") are configured
+per-runtime in city config, with reasonable defaults shipped.
+
+With `--reap`: when the window crosses the idle threshold, close it (the
+equivalent of `<cli> close <window>`, so persistent-role worktree rules
+apply) and exit. The named window is reaped regardless of role — naming it
+was the opt-in.
+
+**Exit codes:** `0` the watched window disappeared (or was reaped); `2`
+generic; `4` window not found at first poll.
 
 ### 2.8 `<cli> setup [--runtime r] [--model m] [--city] [--rig] [...]`
 
