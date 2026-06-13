@@ -1,0 +1,50 @@
+# conformance/lib/harness.sh — per-case throwaway world. Functions inherited into
+# each case subshell; harness_up is called at the top of each case's subshell.
+
+render_test_config(){
+  cat <<YAML
+city: ${GORK_CITY}
+city_dir: ${GORK_CITY_DIR}
+default_runtime: claude-code
+fallback_runtime: claude-code
+layers: [user, city, role, repo]
+models:
+  fast: test-fast-model
+  deep: test-deep-model
+roles:
+  polecat: { ephemeral: true,  runtime: claude-code, first_turn: "Follow your role prompt." }
+  mayor:   { ephemeral: false, persistent: true }
+runtimes:
+  claude-code:
+    bin: gork-stub-runtime
+    idle_patterns: ["waiting for user input", "end of turn"]
+    midturn_patterns: ["Working", "tokens)"]
+repos:
+  testrepo: { path: ${MAIN}, default_branch: master }
+default_repo: testrepo
+YAML
+}
+
+harness_up(){
+  HARNESS_TMP=$(mktemp -d)
+  trap 'harness_down' EXIT
+  export TMUX_TMPDIR="$HARNESS_TMP"
+  export GORK_TMUX_SOCKET="gork-test-$$-${RANDOM}"
+  export GORK_CITY="testcity"
+  MAIN="$HARNESS_TMP/main"; mkdir -p "$MAIN"
+  git -C "$MAIN" init -q -b master
+  git -C "$MAIN" config user.email t@t; git -C "$MAIN" config user.name t
+  echo hello > "$MAIN/README.md"; git -C "$MAIN" add -A; git -C "$MAIN" commit -qm init
+  export GORK_CITY_DIR="$HARNESS_TMP/city"; mkdir -p "$GORK_CITY_DIR"
+  local bindir="$HARNESS_TMP/bin"; mkdir -p "$bindir"
+  ln -sf "$IMPL_BIN" "$bindir/gork"
+  ln -sf "$ROOT/conformance/stub-runtime/gork-stub-runtime" "$bindir/gork-stub-runtime"
+  export PATH="$bindir:$PATH"
+  export GORK_CONFIG="$HARNESS_TMP/city.yaml"; render_test_config > "$GORK_CONFIG"
+}
+
+harness_down(){
+  [[ -n "${GORK_TMUX_SOCKET:-}" ]] && tmux -L "$GORK_TMUX_SOCKET" kill-server 2>/dev/null
+  [[ -n "${HARNESS_TMP:-}" && -d "${HARNESS_TMP:-}" ]] && rm -rf "$HARNESS_TMP"
+  return 0
+}

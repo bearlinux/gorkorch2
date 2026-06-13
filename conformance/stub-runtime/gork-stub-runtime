@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Fake runtime occupying a tmux pane for deterministic lifecycle tests.
+# Mode is the first arg that matches a known keyword; unknown args are ignored
+# (so a real-runtime argv falls through to idle). Modes: idle|running|input-wait.
+mode=idle
+for a in "$@"; do
+  case "$a" in running|input-wait|idle) mode=$a; break;; esac
+done
+case "$mode" in
+  running)    printf '\n\xe2\xa0\x8b Working (12.3k tokens)\n' ;;
+  input-wait) printf '\n> waiting for user input\n' ;;
+  *)          printf '\n* Done. (end of turn)\n> \n' ;;
+esac
+# Stay alive so the window/pane persists for list/close/classify.
+while :; do sleep 3600; done
