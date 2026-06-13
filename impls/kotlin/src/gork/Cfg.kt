@@ -42,6 +42,10 @@ object Cfg {
         return if (v.isEmpty()) def else v
     }
 
+    // §344: navigate to a map and return KEY=VALUE lines.
+    fun envLines(vararg keys: String): List<String> =
+        (navigate(keys) as? Map<*, *>)?.map { (k, v) -> "$k=${scalar(v)}" } ?: emptyList()
+
     fun expandTilde(p: String?): String = when {
         p == null -> ""
         p.startsWith("~") -> System.getenv("HOME") + p.substring(1)

@@ -14,7 +14,11 @@ object Git {
         return m
     }
 
-    fun ffCheck(m: String) { sh(listOf("git", "-C", m, "fetch", "-q", "origin")) }
+    fun ffCheck(m: String, branch: String) {   // §366
+        if (sh(listOf("git", "-C", m, "fetch", "-q", "origin")).rc != 0 || branch.isEmpty()) return
+        if (sh(listOf("git", "-C", m, "merge-base", "--is-ancestor", branch, "origin/$branch")).rc != 0)
+            warn("mirror $branch is not fast-forwardable to origin/$branch (continuing)")
+    }
 
     fun worktreeAddDetached(m: String, wt: String, ref: String) {
         var sha = sh(listOf("git", "-C", m, "rev-parse", "--verify", "$ref^{commit}")).out.trim()

@@ -131,14 +131,26 @@ fun cmdSpawn(args: Array<String>) {
         println("  model:      ${if (model.isEmpty()) "(default)" else model}")
         println("  first turn: $firstTurn")
         println("  env:        AGENT_ROLE=$role AGENT_SLUG=$slug AGENT_SESSION=$session AGENT_CITY=${envStr("GORK_CITY")}")
+        Cfg.get("pre_spawn_hook").takeIf { it.isNotEmpty() }?.let { println("  pre-spawn:  $it") }
+        Cfg.get("mem_cap").takeIf { it.isNotEmpty() }?.let { println("  mem cap:    $it (systemd-run)") }
         println("  prompt ($promptPath):")
         println("  prompt layers:")
         for (l in Prompt.composePlan(role, rolesDir, worktree)) println(l)
         return
     }
 
+    // §337 pre-spawn hook: runs before any side effects; abort -> exit 4.
+    val hook = Cfg.get("pre_spawn_hook")
+    if (hook.isNotEmpty()) {
+        val pb = ProcessBuilder("bash", "-c", hook).redirectErrorStream(true)
+        pb.environment()["AGENT_ROLE"] = role; pb.environment()["AGENT_SLUG"] = slug
+        pb.environment()["AGENT_SESSION"] = session; pb.environment()["AGENT_CITY"] = envStr("GORK_CITY")
+        val p = pb.start(); p.inputStream.readBytes()
+        if (p.waitFor() != 0) throw ExitException(4, "pre-spawn hook aborted: $hook")
+    }
+
     val mirror = Git.ensureMirror(repo, main)
-    Git.ffCheck(mirror)
+    Git.ffCheck(mirror, branch)
     if (reuse) {
         if (!File(worktree).isDirectory) throw ExitException(EX_GENERIC, "no worktree to reuse: $worktree")
     } else {
@@ -148,11 +160,20 @@ fun cmdSpawn(args: Array<String>) {
     rt.writePrompt(role, rolesDir, worktree, promptPath)
     Tmux.ensureSession()
     val env = mutableListOf("AGENT_ROLE=$role", "AGENT_SLUG=$slug", "AGENT_SESSION=$session", "AGENT_CITY=${envStr("GORK_CITY")}")
-    env.addAll(rt.env()); env.addAll(cliEnvs)
-    val argv = rt.buildArgv(session, promptPath, model)
+    env.addAll(rt.env())
+    env.addAll(Cfg.envLines("env"))                 // §344 city
+    env.addAll(Cfg.envLines("roles", role, "env"))  // role (more specific)
+    env.addAll(cliEnvs)                             // cli wins (last)
+    var argv = rt.buildArgv(session, promptPath, model)
+    val memcap = Cfg.get("mem_cap")                 // §381
+    if (memcap.isNotEmpty() && sh(listOf("sh", "-c", "command -v systemd-run")).rc == 0) {
+        argv = listOf("systemd-run", "--user", "--scope", "-p", "MemoryMax=$memcap", "--") + argv
+    }
     try { Tmux.newWindow(session, worktree, env, argv) }
     catch (e: ExitException) { Git.worktreeRemove(mirror, false, worktree); throw e }
+    if (Cfg.get("reap_placeholder") == "true") Tmux.killWindow("_placeholder")   // §370
     rt.postSpawn(session, worktree)
+    rt.waitInputReady(session)                                                   // §358
     Tmux.pasteInject(session, firstTurn)
     if (switchW) Tmux.t("select-window", "-t", session)
 }

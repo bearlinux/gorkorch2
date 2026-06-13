@@ -10,13 +10,16 @@ interface Adapter {
         Prompt.composePrompt(role, rolesDir, worktree, path)
     fun env(): List<String> = emptyList()
     fun postSpawn(session: String, worktree: String) {}
+    fun waitInputReady(session: String) {}   // §358 (cursor overrides)
 
     companion object {
         fun forName(name: String): Adapter = when (name) {
             "claude-code" -> Cc
             "cursor" -> Cursor
             "opencode" -> Opencode
-            else -> throw ExitException(EX_GENERIC, "unknown runtime: $name")
+            // §349: a non-built-in runtime is allowed if defined in config (bin present).
+            else -> if (Cfg.get("runtimes", name, "bin").isNotEmpty()) Generic(name)
+                    else throw ExitException(EX_GENERIC, "unknown runtime: $name")
         }
     }
 }
@@ -29,6 +32,7 @@ object Cc : Adapter {
         val a = mutableListOf(bin, "--dangerously-skip-permissions", "--disallowedTools", "AskUserQuestion")
         Cfg.get("runtimes", "claude-code", "settings").takeIf { it.isNotEmpty() }?.let { a.add("--settings"); a.add(Cfg.expandTilde(it)) }
         a.add("--name"); a.add(session); a.add("--append-system-prompt-file"); a.add(prompt)
+        for (x in Cfg.list("runtimes", "claude-code", "extra_args")) if (x.isNotEmpty()) a.add(x)   // §353
         if (model.isNotEmpty()) { a.add("--model"); a.add(model) }
         return a
     }
@@ -62,6 +66,30 @@ object Cursor : Adapter {
         val root = Prompt.envOr("GORK_CURSOR_ROOT", System.getenv("HOME") + "/.cursor")
         val san = worktree.replace('/', '_').replace(' ', '_')
         try { File("$root/projects/$san").mkdirs(); File("$root/projects/$san/.workspace-trusted").writeText("") } catch (e: Exception) {}
+    }
+    override fun waitInputReady(session: String) {   // §358
+        val pats = Cfg.list("runtimes", "cursor", "input_ready_patterns")
+        if (pats.isEmpty()) return
+        val timeout = System.getenv("GORK_INPUT_WAIT_TIMEOUT")?.toIntOrNull() ?: 45
+        for (n in 0 until timeout * 5) {
+            val cap = Tmux.capture(session)
+            if (pats.any { it.isNotEmpty() && cap.contains(it) }) return
+            Thread.sleep(200)
+        }
+    }
+}
+
+// §349: a runtime defined entirely in config (.runtimes.<name>.{bin,args,prompt_file}).
+class Generic(private val name: String) : Adapter {
+    override fun promptPath(worktree: String): String {
+        val pf = Cfg.get("runtimes", name, "prompt_file").ifEmpty { ".gorkorch/.spawn/system-prompt.md" }
+        return "$worktree/$pf"
+    }
+    override fun buildArgv(session: String, prompt: String, model: String): List<String> {
+        val a = mutableListOf(Cfg.get("runtimes", name, "bin"))
+        for (x in Cfg.list("runtimes", name, "args")) if (x.isNotEmpty()) a.add(x)
+        if (model.isNotEmpty()) { a.add("--model"); a.add(model) }
+        return a
     }
 }
 
