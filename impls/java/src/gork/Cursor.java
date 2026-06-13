@@ -37,4 +37,19 @@ public final class Cursor implements Adapter {
             Files.writeString(Path.of(root, "projects", san, ".workspace-trusted"), "");
         } catch (Exception ignore) {}
     }
+
+    public void waitInputReady(String session) {   // §358
+        List<String> pats = Cfg.list("runtimes", "cursor", "input_ready_patterns");
+        if (pats.isEmpty()) return;
+        int timeout = 45;
+        String t = System.getenv("GORK_INPUT_WAIT_TIMEOUT");
+        if (t != null && !t.isEmpty()) {
+            try { timeout = Integer.parseInt(t); } catch (NumberFormatException ignore) {}
+        }
+        for (int i = 0; i < timeout * 5; i++) {
+            String cap = Tmux.capture(session);
+            for (String p : pats) if (!p.isEmpty() && cap.contains(p)) return;
+            try { Thread.sleep(200); } catch (InterruptedException ignore) {}
+        }
+    }
 }

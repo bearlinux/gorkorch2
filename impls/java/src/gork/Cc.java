@@ -16,6 +16,7 @@ public final class Cc implements Adapter {
         if (!settings.isEmpty()) { a.add("--settings"); a.add(Cfg.expandTilde(settings)); }
         a.add("--name"); a.add(session);
         a.add("--append-system-prompt-file"); a.add(prompt);
+        for (String x : Cfg.list("runtimes", "claude-code", "extra_args")) if (!x.isEmpty()) a.add(x);  // §353
         if (!model.isEmpty()) { a.add("--model"); a.add(model); }
         return a;
     }

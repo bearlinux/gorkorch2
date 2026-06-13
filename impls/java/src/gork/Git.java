@@ -19,7 +19,12 @@ public final class Git {
         return m;
     }
 
-    static void ffCheck(String m) { Core.sh(List.of("git", "-C", m, "fetch", "-q", "origin")); }
+    static void ffCheck(String m, String branch) {   // §366
+        if (Core.sh(List.of("git", "-C", m, "fetch", "-q", "origin")).rc() != 0 || branch.isEmpty()) return;
+        if (Core.sh(List.of("git", "-C", m, "merge-base", "--is-ancestor", branch, "origin/" + branch)).rc() != 0) {
+            System.err.println("gork: mirror " + branch + " is not fast-forwardable to origin/" + branch + " (continuing)");
+        }
+    }
 
     static void worktreeAddDetached(String m, String wt, String ref) {
         String sha = Core.sh(List.of("git", "-C", m, "rev-parse", "--verify", ref + "^{commit}")).out().strip();

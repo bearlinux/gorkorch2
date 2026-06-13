@@ -56,6 +56,15 @@ public final class Cfg {
         return r;
     }
 
+    // §344: navigate to a map and return KEY=VALUE lines.
+    public static List<String> envLines(String... keys) {
+        List<String> r = new ArrayList<>();
+        if (navigate(keys) instanceof Map<?, ?> m) {
+            for (Map.Entry<?, ?> e : m.entrySet()) r.add(e.getKey() + "=" + scalar(e.getValue()));
+        }
+        return r;
+    }
+
     public static String resolve(String cli, String def, String... keys) {
         if (cli != null && !cli.isEmpty()) return cli;
         String v = get(keys);

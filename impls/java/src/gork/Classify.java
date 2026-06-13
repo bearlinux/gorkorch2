@@ -7,6 +7,9 @@ public final class Classify {
         if (runtime == null || runtime.isEmpty()) runtime = Cfg.get("default_runtime");
         String cap = Tmux.capture(session);
         if (cap.isBlank()) return "idle";
+        for (String p : Cfg.list("runtimes", runtime, "background_patterns")) {   // §374
+            if (!p.isEmpty() && cap.contains(p)) return "running";
+        }
         for (String p : Cfg.list("runtimes", runtime, "idle_patterns")) {
             if (!p.isEmpty() && cap.contains(p)) return "idle";
         }

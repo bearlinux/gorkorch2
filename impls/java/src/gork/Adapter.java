@@ -16,12 +16,16 @@ public interface Adapter {
 
     default void postSpawn(String session, String worktree) {}
 
+    default void waitInputReady(String session) {}   // §358 (cursor overrides)
+
     static Adapter forName(String name) {
-        return switch (name) {
-            case "claude-code" -> new Cc();
-            case "cursor" -> new Cursor();
-            case "opencode" -> new Opencode();
-            default -> throw new Core.ExitException(Core.EX_GENERIC, "unknown runtime: " + name);
-        };
+        switch (name) {
+            case "claude-code": return new Cc();
+            case "cursor": return new Cursor();
+            case "opencode": return new Opencode();
+        }
+        // §349: a non-built-in runtime is allowed if defined in config (bin present).
+        if (!Cfg.get("runtimes", name, "bin").isEmpty()) return new Generic(name);
+        throw new Core.ExitException(Core.EX_GENERIC, "unknown runtime: " + name);
     }
 }

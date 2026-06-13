@@ -80,14 +80,35 @@ public final class Spawn {
             System.out.printf("  first turn: %s%n", firstTurn);
             System.out.printf("  env:        AGENT_ROLE=%s AGENT_SLUG=%s AGENT_SESSION=%s AGENT_CITY=%s%n",
                     role, slug, session, envStr("GORK_CITY"));
+            String dh = Cfg.get("pre_spawn_hook");
+            if (!dh.isEmpty()) System.out.printf("  pre-spawn:  %s%n", dh);
+            String dmc = Cfg.get("mem_cap");
+            if (!dmc.isEmpty()) System.out.printf("  mem cap:    %s (systemd-run)%n", dmc);
             System.out.printf("  prompt (%s):%n", promptPath);
             System.out.printf("  prompt layers:%n");
             for (String l : Prompt.composePlan(role, rolesDir, worktree)) System.out.println(l);
             return;
         }
 
+        // §337 pre-spawn hook: runs before any side effects; abort -> exit 4.
+        String hook = Cfg.get("pre_spawn_hook");
+        if (!hook.isEmpty()) {
+            try {
+                ProcessBuilder pb = new ProcessBuilder("bash", "-c", hook).redirectErrorStream(true);
+                pb.environment().put("AGENT_ROLE", role);
+                pb.environment().put("AGENT_SLUG", slug);
+                pb.environment().put("AGENT_SESSION", session);
+                pb.environment().put("AGENT_CITY", envStr("GORK_CITY"));
+                Process p = pb.start();
+                p.getInputStream().readAllBytes();
+                if (p.waitFor() != 0) throw new Core.ExitException(4, "pre-spawn hook aborted: " + hook);
+            } catch (java.io.IOException | InterruptedException ex) {
+                throw new Core.ExitException(4, "pre-spawn hook aborted: " + hook);
+            }
+        }
+
         String mirror = Git.ensureMirror(repo, main);
-        Git.ffCheck(mirror);
+        Git.ffCheck(mirror, branch);
         if (reuse) {
             if (!new File(worktree).isDirectory()) {
                 throw new Core.ExitException(Core.EX_GENERIC, "no worktree to reuse: " + worktree);
@@ -110,9 +131,17 @@ public final class Spawn {
                 "AGENT_SESSION=" + session,
                 "AGENT_CITY=" + envStr("GORK_CITY")));
         env.addAll(rt.env());
-        env.addAll(cliEnvs);
+        env.addAll(Cfg.envLines("env"));                  // §344 city env
+        env.addAll(Cfg.envLines("roles", role, "env"));   // role env (more specific)
+        env.addAll(cliEnvs);                              // cli wins (applied last)
 
         List<String> argv = rt.buildArgv(session, promptPath, model);
+        String memcap = Cfg.get("mem_cap");               // §381
+        if (!memcap.isEmpty() && Core.sh(List.of("sh", "-c", "command -v systemd-run")).rc() == 0) {
+            List<String> wrapped = new ArrayList<>(List.of("systemd-run", "--user", "--scope", "-p", "MemoryMax=" + memcap, "--"));
+            wrapped.addAll(argv);
+            argv = wrapped;
+        }
         try {
             Tmux.newWindow(session, worktree, env, argv);
         } catch (Core.ExitException e) {
@@ -120,7 +149,9 @@ public final class Spawn {
             throw e;
         }
 
+        if (Cfg.get("reap_placeholder").equals("true")) Tmux.killWindow("_placeholder");   // §370
         rt.postSpawn(session, worktree);
+        rt.waitInputReady(session);                                                        // §358
         Tmux.pasteInject(session, firstTurn);
         if (switchW) Tmux.t("select-window", "-t", session);
     }
