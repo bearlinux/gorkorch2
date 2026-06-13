@@ -13,8 +13,15 @@ was taken to the **full spec surface** (all 9 commands + all 3 runtime adapters)
 **plus the 9 closed MUST/SHOULD gaps**. The tiered "vertical" scope described in
 §1–§4 below was the *initial* plan; the Go/Java verticals were expanded to full and
 Kotlin/Python were added, so the per-impl vertical/deferred framing below is
-historical. All five pass the shared **21-case** conformance suite (and the manual
-real-spawn smoke), giving **~100% MUST / ~100% SHOULD** coverage at parity.
+historical. All five pass the shared **22-case** conformance suite (and the manual
+real-spawn smoke), giving **~100% MUST / ~100% SHOULD** coverage at parity. All five
+also ship a uniform `-h`/`--help` facility — top-level help plus per-command help,
+byte-identical across impls, written to stdout with exit 0, documenting the
+prompt-layer model (incl. `repo = <worktree>/AGENTS.md`); case `30-help` locks it.
+(Closing this also surfaced and fixed a pre-existing bug: the Python *source* form
+resolved its bundled `config/` via `abspath(__file__)`, which broke when invoked
+through a PATH symlink — now `realpath`, matching the other launchers, so the source
+form is 22/22 too.)
 
 ### Corrected scorecard (full surface + all gaps; measured 2026-06-13)
 
@@ -23,16 +30,16 @@ real-spawn smoke), giving **~100% MUST / ~100% SHOULD** coverage at parity.
 | Deploy artifact | source script | 3.96 MB binary | ~15 MB binary | ~15.7 MB binary | 8.5 MB frozen / source |
 | Runtime deps (beyond git/tmux) | `yq`, `bash≥4` | none | none | none | none (frozen) / `python3`+PyYAML |
 | Cold start `gork list` p50 | ~4.7 ms | ~3.8 ms | ~3.7 ms | ~3.7 ms | ~32 ms src / ~74 ms frozen |
-| LOC (9 cmds + 3 adapters + gaps) | 829 | 1435 | 1147 | **750** | 885 |
+| LOC (9 cmds + 3 adapters + gaps + help) | 991 | 1633 | 1365 | **937** | 1032 |
 | Build | none | ~2.2 s cold / 30 ms inc | native ~23–35 s | native ~28–30 s | none / ~5 s frozen |
 | Toolchain | — | go | GraalVM | GraalVM + kotlinc | python (+pyinstaller) |
-| Conformance | 21/21 | 21/21 | 21/21 | 21/21 | 21/21 |
+| Conformance | 22/22 | 22/22 | 22/22 | 22/22 | 22/22 |
 
 ### Recommendation
 
 - **Production: Go** — smallest self-contained binary, fastest/simplest build,
   single toolchain, startup tied for fastest, no `set -e`-class fragility.
-- **Most concise: Kotlin (750 LOC)** — ~35% less code than Java for the same
+- **Most concise: Kotlin (937 LOC)** — ~30% less code than Java for the same
   surface and the same ~3.7 ms native startup; the meatbag's stated lean, optimizing
   for code-to-live-in over deploy/build cost. Costs a second toolchain + slowest build.
 - **Python** trails on startup (~32–74 ms vs ~3.7 ms) — fine unless tight-loop

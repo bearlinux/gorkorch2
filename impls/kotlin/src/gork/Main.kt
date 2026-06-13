@@ -7,8 +7,13 @@ private const val USAGE = "usage: gork {spawn,send,list,kill,close,usage,watch,w
 fun main(args: Array<String>) {
     try {
         if (args.isEmpty()) { System.err.println(USAGE); exitProcess(EX_GENERIC) }
+        val cmd = args[0]
         val rest = args.drop(1).toTypedArray()
-        when (args[0]) {
+        // Explicit help is a success facility (stdout, exit 0), not an error. A help
+        // flag right after a known command short-circuits before the command runs.
+        if (Help.isFlag(cmd)) { print(Help.TOP); exitProcess(EX_OK) }
+        if (Help.known(cmd) && rest.isNotEmpty() && Help.isFlag(rest[0])) { print(Help.forCmd(cmd)); exitProcess(EX_OK) }
+        when (cmd) {
             "spawn" -> cmdSpawn(rest)
             "list" -> cmdList(rest)
             "send" -> cmdSend(rest)
@@ -18,8 +23,7 @@ fun main(args: Array<String>) {
             "watch" -> cmdWatch(rest)
             "whoami" -> cmdWhoami(rest)
             "setup" -> cmdSetup(rest)
-            "-h", "--help" -> { System.err.println(USAGE); exitProcess(EX_GENERIC) }
-            else -> { System.err.println("gork: unknown command: ${args[0]}"); exitProcess(EX_GENERIC) }
+            else -> { System.err.println("gork: unknown command: $cmd"); exitProcess(EX_GENERIC) }
         }
     } catch (e: ExitException) {
         System.err.println("gork: ${e.message}")

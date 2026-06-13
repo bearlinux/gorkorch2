@@ -47,8 +47,9 @@ bash conformance/run.sh /path/to/gork   # point at any impl (Go/Java reuse this)
 
 The suite stands up a private-socket tmux server + a throwaway git repo and
 drives the real worktree+tmux lifecycle against a **stub runtime**, so it needs
-no live model. 21 cases cover every command, exit code, adapter, and the closed
-MUST/SHOULD gaps (hook, env precedence, config runtime, reap, mem-cap, etc.).
+no live model. 22 cases cover every command, exit code, adapter, the `-h`/`--help`
+facility, and the closed MUST/SHOULD gaps (hook, env precedence, config runtime,
+reap, mem-cap, etc.).
 
 Real-model smoke (manual, spawns a live runtime — billed):
 
@@ -60,13 +61,13 @@ GORK_CONFIG=~/.config/gork/city.yaml conformance/smoke-real.sh --runtime claude-
 
 | Metric | Value |
 |---|---|
-| Impl LOC | 829 (full surface + gaps, **single file**) |
-| Conformance LOC | ~450 (shared, language-neutral) |
+| Impl LOC | 991 (full surface + gaps + help, **single file**) |
+| Conformance LOC | ~490 (shared, language-neutral) |
 | Cold start, `gork list` p50 | ~4.7 ms |
 | Deploy artifact | one script; needs `bash≥4 git tmux yq jq` present |
 
-Very dense for a shell impl — 829 lines for the full 9-command + 3-adapter
-surface (vs Go's 1435, Java's 1147), though **Kotlin (750) edges it** for the
+Very dense for a shell impl — 991 lines for the full 9-command + 3-adapter
+surface (vs Go's 1633, Java's 1365), though **Kotlin (937) edges it** for the
 overall conciseness crown.
 
 ## Findings

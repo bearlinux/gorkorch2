@@ -13,6 +13,16 @@ public final class Main {
             }
             String cmd = args[0];
             String[] rest = Arrays.copyOfRange(args, 1, args.length);
+            // Explicit help is a success facility (stdout, exit 0), not an error. A
+            // help flag right after a known command short-circuits before it runs.
+            if (Help.isFlag(cmd)) {
+                System.out.print(Help.TOP);
+                System.exit(Core.EX_OK);
+            }
+            if (Help.known(cmd) && rest.length > 0 && Help.isFlag(rest[0])) {
+                System.out.print(Help.forCmd(cmd));
+                System.exit(Core.EX_OK);
+            }
             switch (cmd) {
                 case "spawn" -> Spawn.run(rest);
                 case "list" -> Lst.run(rest);
@@ -23,10 +33,6 @@ public final class Main {
                 case "watch" -> Watch.run(rest);
                 case "whoami" -> Whoami.run(rest);
                 case "setup" -> Setup.run(rest);
-                case "-h", "--help" -> {
-                    System.err.println(USAGE);
-                    System.exit(Core.EX_GENERIC);
-                }
                 default -> {
                     System.err.println("gork: unknown command: " + cmd);
                     System.exit(Core.EX_GENERIC);

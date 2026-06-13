@@ -378,5 +378,6 @@ composed result.
 - MUST provide clear error reporting and exit codes: shared core `0` ok / `1` reserved for unexpected crashes (never assigned a meaning) / `2` generic or bad arguments, with command-specific meanings starting at `3`.
 - MUST align `3` = precondition refused (overridable) and `4` = target not found across `send`/`kill`/`close`, so callers (deacon, idle-reaper, watch loops) can distinguish "busy, retry later" from "gone" without parsing stderr.
 - MUST treat `list --output json` as the canonical machine interface: an object envelope `{session, windows[]}` evolving additive-only, with window fields limited to live tmux facts (index, name, pid) — no stored state.
+- SHOULD expose `-h`/`--help` as a success facility — written to stdout with exit `0`, at both the top level and per command (`<cli> <command> -h`). Top-level help documents the prompt-layer model (default order, per-role override, and that the rig/repo layer is the worktree's `AGENTS.md`). Bad arguments and unknown commands stay on stderr with exit `2`; explicit help is never an error.
 - SHOULD support memory cap if available via cgroup to be enabled/configured
 - SHOULD avoid frontmatter in prompts, only put models/settings in config files.

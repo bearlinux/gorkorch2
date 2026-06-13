@@ -464,7 +464,9 @@ def roles_dir_default():
     if getattr(sys, "frozen", False):
         base = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
         return os.path.join(base, "config", "roles")
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "roles")
+    # realpath (not abspath): when invoked via a PATH symlink, resolve to the real
+    # gork.py so config/ is found beside the script, not beside the symlink.
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), "config", "roles")
 
 
 # --- commands ---
@@ -871,6 +873,131 @@ def cmd_setup(args):
     warn(f"setup complete in {city_dir}")
 
 
+# ===== help (stdout, exit 0 — explicit help is a success facility, not an error) =====
+# Kept byte-identical to the other impls.
+TOP_HELP = """usage: gork [-h] {spawn,send,list,kill,close,usage,watch,whoami,setup} ...
+
+Spawn and coordinate LLM coding-agent sessions in git worktrees + tmux.
+
+commands (run: gork <command> -h   for details):
+  spawn    create a worktree + tmux window + runtime with a composed prompt
+  send     send a turn to an agent's pane (refuses mid-turn by default)
+  list     list managed windows (--output json is the machine interface)
+  kill     kill a window by session, or --all-stopped
+  close    self-close the calling agent's own window + worktree
+  usage    parse the runtime's /usage block into JSON
+  watch    block until a window disappears (optionally --reap when idle)
+  whoami   print this pane's managed-agent identity
+  setup    materialize the example city config (embedded in standalone binaries)
+
+prompt layers (composed at spawn: plain concatenation, blank-line joined, no templating):
+  default order: user -> city -> role -> repo   (override per role via roles.<role>.layers)
+    user   ~/.config/gork/user.agents.md        (or layer_files.user)
+    city   <city-dir>/city.agents.md            (or layer_files.city)
+    role   <roles-dir>/<role>/agents.md         (the shipped role set)
+    repo   <worktree>/AGENTS.md                 (read from the agent's worktree; versions with the branch)
+  absent layer files are skipped silently; gork spawn --dry-run lists each path and whether it resolved.
+
+environment:
+  GORK_CONFIG    config file (default ~/.config/gork/city.yaml)
+  GORK_CITY_DIR  city state dir (worktrees, mirrors, roles)
+
+exit codes: 0 ok | 1 reserved (crash) | 2 generic/bad-args | 3 precondition-refused | 4 not-found | 5 worktree-drift
+"""
+
+CMD_HELP = {
+    "spawn": """usage: gork spawn <role> <slug> [options]
+
+Create a detached-HEAD worktree + tmux window + runtime, with the system prompt
+composed from the prompt layers (see: gork -h).
+
+options:
+  --repo NAME             target repo (default: config .default_repo)
+  --branch NAME           base branch for the worktree
+  --first-action TEXT     first user turn to send after spawn
+  --roles-dir DIR         override the role-set directory
+  --runtime NAME          claude-code | cursor | opencode (default: config)
+  --model NAME            model override for the runtime
+  --input-wait-timeout N  seconds to wait for the runtime input box
+  --env KEY=VAL           extra environment for the runtime (repeatable)
+  --switch                switch the tmux client to the new window
+  --reuse-worktree        reuse an existing <role>_<slug> worktree
+  --dry-run               print the spawn plan (incl. prompt layers) and exit 0
+
+exit codes: 0 ok | 2 generic / name collision / model-unknown
+""",
+    "send": """usage: gork send <session> <text> [--force-mid-turn]
+
+Send a user turn to a managed agent's pane.
+
+options:
+  --force-mid-turn   deliver even if the pane is mid-turn (busy)
+
+exit codes: 0 delivered | 2 generic | 3 refused mid-turn | 4 session not found / ambiguous
+""",
+    "list": """usage: gork list [--output table|json]
+
+List managed tmux windows. --output json is the canonical machine interface:
+an object envelope {"session":..,"windows":[{"index","name","pid"}]} (additive-only).
+
+exit codes: 0 ok (windows is empty when no agents are running)
+""",
+    "kill": """usage: gork kill <session> | --all-stopped [--force] [--repo NAME]
+
+Kill a managed window and its pane.
+
+options:
+  --all-stopped   kill every stopped/idle window
+  --force         skip precondition checks
+  --repo NAME     restrict to one repo's windows
+
+exit codes: 0 ok | 2 generic | 3 refused | 4 not found
+""",
+    "close": """usage: gork close [<session>]
+
+Self-close the calling agent's own window: chdir out of the worktree, remove the
+worktree, then kill the pane. With <session>, close that window instead.
+
+exit codes: 0 ok | 2 generic | 3 refused (dirty worktree / ambiguous target)
+""",
+    "usage": """usage: gork usage [--timeout SECONDS]
+
+Probe the runtime's /usage block and emit it as JSON.
+
+options:
+  --timeout SECONDS   how long to wait for the runtime output (default 10)
+
+exit codes: 0 ok | 2 generic
+""",
+    "watch": """usage: gork watch <window> [--interval S] [--idle-threshold S] [--reap]
+
+Block until the window disappears (or is reaped).
+
+options:
+  --interval S         poll interval, seconds
+  --idle-threshold S   idle duration before the window is reap-eligible
+  --reap               close the window once it goes idle
+
+exit codes: 0 window gone / reaped | 2 generic
+""",
+    "whoami": """usage: gork whoami
+
+Print this pane's managed-agent identity (role, slug, session, worktree),
+resolved from $TMUX_PANE.
+
+exit codes: 0 ok | 4 not inside a managed agent window
+""",
+    "setup": """usage: gork setup [--runtime NAME] [--model NAME]
+
+Materialize the example city config and role set into the city dir
+(GORK_CITY_DIR, default ~/.local/share/gork). Standalone binaries carry an
+embedded copy of the examples; a config/ beside the binary overrides it.
+
+exit codes: 0 ok | 2 generic
+""",
+}
+
+
 def main():
     args = sys.argv[1:]
     cmds = {
@@ -878,15 +1005,24 @@ def main():
         "close": cmd_close, "usage": cmd_usage, "watch": cmd_watch, "whoami": cmd_whoami, "setup": cmd_setup,
     }
     usage = "usage: gork {spawn,send,list,kill,close,usage,watch,whoami,setup} ..."
-    if not args or args[0] in ("-h", "--help"):
+    if not args:
         print(usage, file=sys.stderr)
         sys.exit(EX_GENERIC)
-    fn = cmds.get(args[0])
+    cmd, rest = args[0], args[1:]
+    # Explicit help is a success facility (stdout, exit 0), not an error. A help
+    # flag right after a known command short-circuits before the command runs.
+    if cmd in ("-h", "--help"):
+        sys.stdout.write(TOP_HELP)
+        sys.exit(EX_OK)
+    if cmd in CMD_HELP and rest and rest[0] in ("-h", "--help"):
+        sys.stdout.write(CMD_HELP[cmd])
+        sys.exit(EX_OK)
+    fn = cmds.get(cmd)
     if fn is None:
-        print(f"gork: unknown command: {args[0]}", file=sys.stderr)
+        print(f"gork: unknown command: {cmd}", file=sys.stderr)
         sys.exit(EX_GENERIC)
     try:
-        fn(args[1:])
+        fn(rest)
     except ExitError as e:
         warn(str(e))
         sys.exit(e.code)

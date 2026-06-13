@@ -1,0 +1,4 @@
+# Conformance stub-runtime env dump (gork-stub-runtime writes .stub-env to its CWD;
+# inside the harness it lands in the throwaway worktree, but guard against a stray
+# one leaking into the repo — it captures the live environment, incl. secrets).
+.stub-env
