@@ -100,6 +100,13 @@ duplicate cursor's name.
   Spawn + manage LLM agent sessions in git worktrees + tmux.
 ```
 
+**Exit-code convention.** Exit codes are the machine contract (agents branch
+on them); stderr is human-only prose. Shared core across all commands:
+`0` ok; `1` reserved for unexpected crashes (never assigned a meaning);
+`2` generic error / bad arguments. Command-specific meanings start at `3`.
+Across `send`/`kill`/`close`: `3` = precondition refused (overridable);
+`4` = target not found.
+
 ### 2.1 `<cli> spawn <role> <slug>`
 
 Create a worktree + tmux window + runtime session.
@@ -154,14 +161,23 @@ options: --force-mid-turn   Send even if the pane shows Running (best-effort).
 
 Refuses by default when the pane is mid-turn; runtime-aware liveness detection.
 
+**Exit codes:** `0` delivered; `2` generic; `3` refused mid-turn (pane busy;
+`--force-mid-turn` overrides); `4` session not found or ambiguous.
+
 ### 2.3 `<cli> list [--output {table,json}]`
 
 List live agent windows in the shared `<city>` session (index/name/cwd/pid).
+
+**Exit codes:** `0` ok — including empty output when no agents or no session
+exist (not an error); `2` generic.
 
 ### 2.4 `<cli> kill [session] [--repo R] [--force] [--all-stopped]`
 
 Tear down a window and remove its worktree (`--force` for dirty;
 `--all-stopped` reaps windows whose runtime process exited).
+
+**Exit codes:** `0` ok; `2` generic; `3` refused: dirty worktree without
+`--force`; `4` session not found.
 
 ### 2.5 `<cli> close [session]`
 
@@ -170,6 +186,9 @@ that window (idle-reaper / deacon use). Refuses ambiguous targets. Removes the
 worktree **before** killing the pane. Ephemeral roles' worktrees are removed;
 roles marked persistent in city config (examples: mayor, deacon, crew) keep
 theirs.
+
+**Exit codes:** `0` ok; `2` generic; `3` refused: ambiguous target (including
+`$TMUX_PANE` self-resolution failure); `4` session not found.
 
 ### 2.6 `<cli> usage [--timeout S]`
 
@@ -278,6 +297,7 @@ composed result.
 - SHOULD classify a pane mid-turn runtime-aware (cursor spinner+Running+tokens; claude-code braille spinner + activity verbs), treating end-of-turn footers as idle, and detect cursor background-shell work so an idle prompt with work in flight isn't misclassified.
 - SHOULD refuse `<cli> send` mid-turn by default, overridable with `--force-mid-turn`, reporting a busy-detail snippet.
 - SHOULD resolve the calling pane's own window for self-close via `$TMUX_PANE`, returning None on any ambiguity so close refuses rather than killing the wrong window.
-- MUST provide clear error reporting and exit codes.
+- MUST provide clear error reporting and exit codes: shared core `0` ok / `1` reserved for unexpected crashes (never assigned a meaning) / `2` generic or bad arguments, with command-specific meanings starting at `3`.
+- MUST align `3` = precondition refused (overridable) and `4` = target not found across `send`/`kill`/`close`, so callers (deacon, idle-reaper, watch loops) can distinguish "busy, retry later" from "gone" without parsing stderr.
 - SHOULD support memory cap if available via cgroup to be enabled/configured
 - SHOULD avoid frontmatter in prompts, only put models/settings in config files.
