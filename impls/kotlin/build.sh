@@ -16,8 +16,14 @@ rm -rf "$DIR/classes"; mkdir -p "$DIR/classes"
 # shellcheck disable=SC2046
 "$KC/bin/kotlinc" ${JARS:+-cp "$JARS"} -d "$DIR/classes" $(find "$DIR/src" -name '*.kt')
 
+# Materialize the shared example config as classpath resources (+ manifest) so
+# the binary carries the examples for a standalone `gork setup`.
+mkdir -p "$DIR/classes/config"
+cp -rL "$DIR/config/." "$DIR/classes/config/"
+( cd "$DIR/classes/config" && find . -type f -not -name '.manifest' | sed 's#^\./##' | sort ) > "$DIR/classes/config/.manifest"
+
 if [[ "$mode" == native ]]; then
   CP="$DIR/classes:$STDLIB${JARS:+:$JARS}"
-  "$GV/bin/native-image" --no-fallback -cp "$CP" gork.MainKt -o "$DIR/gork"
+  "$GV/bin/native-image" --no-fallback -H:IncludeResources='config/.*' -cp "$CP" gork.MainKt -o "$DIR/gork"
 fi
 echo "build $mode ok"

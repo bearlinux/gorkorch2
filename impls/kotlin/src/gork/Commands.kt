@@ -324,16 +324,43 @@ fun cmdSetup(args: Array<String>) {
     var cityDir = Prompt.envOr("GORK_CITY_DIR", Cfg.expandTilde(Cfg.get("city_dir")))
     if (cityDir.isEmpty()) cityDir = System.getenv("HOME") + "/.local/share/gork"
     for (d in listOf("mirrors", "worktrees", "roles")) File("$cityDir/$d").mkdirs()
-    val cfgDir = File(resolveRolesDir("")).parent ?: "config"
-    copyIfAbsent("$cfgDir/city.example.yaml", "$cityDir/city.example.yaml")
-    copyIfAbsent("$cfgDir/rig.example.yaml", "$cityDir/rig.example.yaml")
-    copyTreeIfAbsent(File("$cfgDir/roles"), File("$cityDir/roles"))
+    // config/ beside the binary wins; else the copy embedded in the binary; else warn.
+    val cfgDir = File(resolveRolesDir("")).parent
+    if (cfgDir != null && File(cfgDir, "city.example.yaml").isFile) {
+        copyIfAbsent("$cfgDir/city.example.yaml", "$cityDir/city.example.yaml")
+        copyIfAbsent("$cfgDir/rig.example.yaml", "$cityDir/rig.example.yaml")
+        copyTreeIfAbsent(File("$cfgDir/roles"), File("$cityDir/roles"))
+    } else if (!deployEmbedded(cityDir)) {
+        System.err.println("gork: no example config to deploy (no config/ beside the binary and none embedded)")
+    }
     val repo = Cfg.get("default_repo")
     if (repo.isNotEmpty()) {
         val main = Cfg.expandTilde(Cfg.get("repos", repo, "path"))
         if (main.isNotEmpty() && File(main).isDirectory) Git.ensureMirror(repo, main)
     }
     System.err.println("gork: setup complete in $cityDir")
+}
+
+// Deploy the example tree embedded in the binary (classpath resources under
+// /config/, enumerated by /config/.manifest). Returns false if none embedded.
+private fun deployEmbedded(cityDir: String): Boolean {
+    val mf = Cfg::class.java.getResourceAsStream("/config/.manifest") ?: return false
+    try {
+        mf.bufferedReader().useLines { lines ->
+            for (line in lines) {
+                val rel = line.trim()
+                if (rel.isEmpty()) continue
+                val dst = File(cityDir, rel)
+                if (dst.exists()) continue
+                val ins = Cfg::class.java.getResourceAsStream("/config/$rel") ?: continue
+                dst.parentFile?.mkdirs()
+                ins.use { java.nio.file.Files.copy(it, dst.toPath()) }
+            }
+        }
+    } catch (e: Exception) {
+        return false
+    }
+    return true
 }
 
 private fun copyIfAbsent(src: String, dst: String) {

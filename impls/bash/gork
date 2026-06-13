@@ -803,9 +803,15 @@ cmd_setup(){
   [[ -n "$city_dir" ]] || city_dir="$HOME/.local/share/gork"
   mkdir -p "$city_dir/mirrors" "$city_dir/worktrees" "$city_dir/roles"
 
-  cp -n "$_here/config/city.example.yaml" "$city_dir/city.example.yaml" 2>/dev/null || true
-  cp -n "$_here/config/rig.example.yaml"  "$city_dir/rig.example.yaml"  2>/dev/null || true
-  cp -rn "$_here/config/roles/." "$city_dir/roles/" 2>/dev/null || true
+  # bash ships as source, so the examples come from config/ beside the script
+  # (a symlink to the shared config in-repo); warn if it's missing.
+  if [[ -f "$_here/config/city.example.yaml" ]]; then
+    cp -n "$_here/config/city.example.yaml" "$city_dir/city.example.yaml" 2>/dev/null || true
+    cp -n "$_here/config/rig.example.yaml"  "$city_dir/rig.example.yaml"  2>/dev/null || true
+    cp -rn "$_here/config/roles/." "$city_dir/roles/" 2>/dev/null || true
+  else
+    warn "no example config to deploy (no config/ beside the gork script)"
+  fi
 
   local repo main; repo=$(config_get .default_repo)
   if [[ -n "$repo" ]]; then

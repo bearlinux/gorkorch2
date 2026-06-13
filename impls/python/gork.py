@@ -848,10 +848,15 @@ def cmd_setup(args):
     city_dir = env_or("GORK_CITY_DIR", expand_tilde(cfg_get("city_dir"))) or os.environ.get("HOME", "") + "/.local/share/gork"
     for d in ("mirrors", "worktrees", "roles"):
         os.makedirs(f"{city_dir}/{d}", exist_ok=True)
+    # frozen binary: cfg_dir is the bundled config (_MEIPASS/config); source: the
+    # config/ beside gork.py. Warn if neither has the examples.
     cfg_dir = os.path.dirname(roles_dir_default())
-    _copy_if_absent(f"{cfg_dir}/city.example.yaml", f"{city_dir}/city.example.yaml")
-    _copy_if_absent(f"{cfg_dir}/rig.example.yaml", f"{city_dir}/rig.example.yaml")
-    _copy_tree_if_absent(f"{cfg_dir}/roles", f"{city_dir}/roles")
+    if os.path.isfile(f"{cfg_dir}/city.example.yaml"):
+        _copy_if_absent(f"{cfg_dir}/city.example.yaml", f"{city_dir}/city.example.yaml")
+        _copy_if_absent(f"{cfg_dir}/rig.example.yaml", f"{city_dir}/rig.example.yaml")
+        _copy_tree_if_absent(f"{cfg_dir}/roles", f"{city_dir}/roles")
+    else:
+        warn("no example config to deploy (none bundled and no config/ beside gork.py)")
     repo = cfg_get("default_repo")
     if repo:
         main = expand_tilde(cfg_get("repos", repo, "path"))

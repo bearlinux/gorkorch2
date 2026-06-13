@@ -24,11 +24,17 @@ func cmdSetup(args []string) error {
 		_ = os.MkdirAll(filepath.Join(cityDir, d), 0o755)
 	}
 
+	// Deploy examples: a config/ beside the binary wins (lets you ship/override
+	// it); else fall back to the copy embedded in the binary; else warn.
 	exe, _ := os.Executable()
 	cfgDir := filepath.Join(filepath.Dir(exe), "config")
-	_ = copyIfAbsent(filepath.Join(cfgDir, "city.example.yaml"), filepath.Join(cityDir, "city.example.yaml"))
-	_ = copyIfAbsent(filepath.Join(cfgDir, "rig.example.yaml"), filepath.Join(cityDir, "rig.example.yaml"))
-	_ = copyTreeIfAbsent(filepath.Join(cfgDir, "roles"), filepath.Join(cityDir, "roles"))
+	if fileExists(filepath.Join(cfgDir, "city.example.yaml")) {
+		_ = copyIfAbsent(filepath.Join(cfgDir, "city.example.yaml"), filepath.Join(cityDir, "city.example.yaml"))
+		_ = copyIfAbsent(filepath.Join(cfgDir, "rig.example.yaml"), filepath.Join(cityDir, "rig.example.yaml"))
+		_ = copyTreeIfAbsent(filepath.Join(cfgDir, "roles"), filepath.Join(cityDir, "roles"))
+	} else if !deployEmbedded(cityDir) {
+		warn("no example config to deploy (no config/ beside the binary and none embedded)")
+	}
 
 	if repo := cfg.get("default_repo"); repo != "" {
 		main := expandTilde(cfg.get("repos", repo, "path"))

@@ -23,7 +23,7 @@ a transitive *test-only* dep of yaml.v3, not compiled into `gork`.
 ## Build & test
 
 ```bash
-go build -C impls/go -o gork .                      # native binary (Go has no separate native step)
+bash impls/go/build.sh                              # materializes embedded config (//go:embed), then go build -> ./gork
 bash conformance/run.sh "$PWD/impls/go/gork"        # full suite 20/20
 ```
 
