@@ -30,3 +30,13 @@ paste_inject(){
 window_exists(){ _t list-windows -t "$GORK_CITY" -F '#{window_name}' 2>/dev/null | grep -qxF "$1"; }
 kill_window(){ _t kill-window -t "$1" 2>/dev/null; }
 capture_pane(){ _t capture-pane -t "$1" -p 2>/dev/null; }
+
+# Resolve a query to exactly one live window name. return 4=none, 3=ambiguous.
+resolve_window(){
+  local q=$1 names n
+  names=$(_t list-windows -t "$GORK_CITY" -F '#{window_name}' 2>/dev/null | grep -xF -- "$q" || true)
+  n=$(printf '%s' "$names" | grep -c . || true)
+  [[ "$n" -eq 0 ]] && return 4
+  [[ "$n" -gt 1 ]] && return 3
+  printf '%s' "$names"; return 0
+}
