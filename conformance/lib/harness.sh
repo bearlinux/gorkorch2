@@ -19,6 +19,14 @@ runtimes:
     bin: gork-stub-runtime
     idle_patterns: ["waiting for user input", "end of turn"]
     midturn_patterns: ["Working", "tokens)"]
+  cursor:
+    bin: gork-stub-runtime
+    idle_patterns: ["waiting for user input"]
+    midturn_patterns: ["Working", "tokens)"]
+  opencode:
+    bin: gork-stub-runtime
+    idle_patterns: ["waiting for user input"]
+    midturn_patterns: ["Working", "tokens)"]
 repos:
   testrepo: { path: ${MAIN}, default_branch: master }
 default_repo: testrepo
@@ -41,6 +49,7 @@ harness_up(){
   ln -sf "$ROOT/conformance/stub-runtime/gork-stub-runtime" "$bindir/gork-stub-runtime"
   export PATH="$bindir:$PATH"
   export GORK_CONFIG="$HARNESS_TMP/city.yaml"; render_test_config > "$GORK_CONFIG"
+  export GORK_CURSOR_ROOT="$HARNESS_TMP/cursor"   # keep cursor pre-trust out of real ~/.cursor
 }
 
 harness_down(){

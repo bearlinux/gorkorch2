@@ -12,7 +12,13 @@ _rt_source(){ source "$_here/lib/runtime/$(_rt_file "$1").sh"; }
 _rt_prompt_path(){ "$(_rt_pfx "$1")_prompt_path" "$2"; }
 _rt_build_argv(){ "$(_rt_pfx "$1")_build_argv" "$2" "$3" "$4"; }
 _rt_env(){ local f="$(_rt_pfx "$1")_env"; declare -F "$f" >/dev/null && "$f" "$2" || true; }
-_rt_post_spawn(){ local f="$(_rt_pfx "$1")_post_spawn"; declare -F "$f" >/dev/null && "$f" "$2" || true; }
+_rt_post_spawn(){ local f="$(_rt_pfx "$1")_post_spawn"; declare -F "$f" >/dev/null && "$f" "$2" "$3" || true; }
+# Per-runtime prompt delivery (file format/frontmatter differs; SPEC §3.3).
+# Falls back to plain concatenation when the adapter has no special format.
+_rt_write_prompt(){
+  local f="$(_rt_pfx "$1")_write_prompt"
+  if declare -F "$f" >/dev/null; then "$f" "$2" "$3" "$4" "$5"; else compose_prompt "$2" "$3" "$4" "$5"; fi
+}
 
 cmd_spawn(){
   require_cmd git; require_cmd tmux
@@ -99,8 +105,8 @@ cmd_spawn(){
       || { rm -rf "$worktree" 2>/dev/null; die "$EXIT_GENERIC" "worktree creation failed"; }
   fi
 
-  # --- compose prompt ---
-  compose_prompt "$role" "$roles_dir" "$worktree" "$prompt_path"
+  # --- compose prompt (runtime decides file format/location) ---
+  _rt_write_prompt "$runtime" "$role" "$roles_dir" "$worktree" "$prompt_path"
 
   # --- build window: identity env + adapter env + cli env, then runtime argv ---
   ensure_session
@@ -122,7 +128,7 @@ cmd_spawn(){
   _t "${nw[@]}" || { worktree_remove "$mirror" "" "$worktree"; die "$EXIT_GENERIC" "tmux new-window failed"; }
 
   # --- post-spawn: in-pane trust, then deliver the first turn ---
-  _rt_post_spawn "$runtime" "$session"
+  _rt_post_spawn "$runtime" "$session" "$worktree"
   paste_inject "$session" "$first_turn"
 
   [[ $switch -eq 1 ]] && _t select-window -t "$session" 2>/dev/null || true
