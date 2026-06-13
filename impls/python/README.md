@@ -23,22 +23,22 @@ Pinned `PyYAML==6.0.3` (latest).
 
 ```bash
 bash impls/python/deps.sh fetch                       # venv (once)
-bash conformance/run.sh "$PWD/impls/python/gork"      # source form, 13/13
+bash conformance/run.sh "$PWD/impls/python/gork"      # source form, 20/20
 
 bash impls/python/deps.sh native                      # PyInstaller onefile -> dist/gork.bin
-bash conformance/run.sh "$PWD/impls/python/dist/gork.bin"   # frozen binary, 13/13
+bash conformance/run.sh "$PWD/impls/python/dist/gork.bin"   # frozen binary, 20/20
 ```
 
-## Five-way scorecard (measured 2026-06-13)
+## Five-way scorecard (full surface + all gaps closed; measured 2026-06-13)
 
 | Metric | bash | go | java (native) | kotlin (native) | **python** |
 |---|---|---|---|---|---|
-| Deploy artifact | source | 3.96 MB | 15.3 MB | 15.75 MB | source **or** 8.5 MB frozen |
+| Deploy artifact | source | 3.96 MB | ~15 MB | ~15.7 MB | source **or** 8.5 MB frozen |
 | Runtime deps (beyond git/tmux) | `yq`,`bash≥4` | none | none | none | `python3`+PyYAML (source) / none (frozen) |
 | Cold start `gork list` p50 | ~4.7 ms | ~3.8 ms | ~3.7 ms | ~3.7 ms | **~32 ms src / ~74 ms frozen** |
-| LOC (full: 9 cmds + 3 adapters) | 756 | 1319 | ~1130 | 692 | 816 |
-| Build | none | ~2.2 s | native ~23 s | native ~28 s | none (src) / ~5 s frozen |
-| Conformance | 13/13 | 13/13 | 13/13 | 13/13 | 13/13 (both forms) |
+| LOC (9 cmds + 3 adapters + gaps) | 829 | 1435 | 1147 | 750 | 885 |
+| Build | none | ~2.2 s | native ~23–35 s | native ~28–30 s | none (src) / ~5 s frozen |
+| Conformance | 20/20 | 20/20 | 20/20 | 20/20 | 20/20 (both forms) |
 
 ### What Python showed
 
