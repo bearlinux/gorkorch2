@@ -29,10 +29,10 @@ placeholder the fork supplies from its own config:
 | `<host>` | a hostname / apex domain / cluster node |
 | `<forge-url>` | base URL of the git forge (PR API) |
 | `<model>` | an LLM model id / alias (resolved from config, never hardcoded in code) |
-| `<prefix>` | an issue-tracker project prefix (opaque to `<cli>`) |
+| `<prefix>` | an issue-tracker project prefix — part of the opaque issue id, never parsed or stripped by `<cli>` |
 | `<branch>` | a git branch / ref name |
-| `<slug>` | a short session identifier (often an issue id minus prefix) |
-| `<session>` | a live session name, `<role>-<slug>` |
+| `<slug>` | a short session identifier (often the full issue id, e.g. `<prefix>-1234`) |
+| `<session>` | a live session name, `<role>_<slug>` |
 
 ### 0.2 MUST vs SHOULD
 
@@ -63,8 +63,9 @@ gorkorch is **phase-1 ergonomics**, not a controller. The design axioms:
 - **Work tracking is external, optional, and opaque.** Agents may use an
   issue tracker through their own tools; `<cli>` never interacts with it.
   Any issue reference reaches the agent as `--first-action` prose; the slug
-  convention (issue id minus `<prefix>`) is what correlates a session to an
-  issue. Convention: one issue per worker session.
+  convention (slug = the full issue id, opaque to `<cli>`) is what
+  correlates a session to an issue. Convention: one issue per worker
+  session.
 
 ### 1.1 Example roles
 
@@ -81,7 +82,7 @@ an example set that `<cli> setup` can install.
 **decomposer** splits oversized issues into children.
 
 ### 1.2 spawn mechanism
-A spawn creates `<city-dir>/worktrees/<role>-<slug>/` (a detached-HEAD
+A spawn creates `<city-dir>/worktrees/<role>_<slug>/` (a detached-HEAD
 worktree added from the city's mirror of `<target-repo>`) + a tmux window in
 the shared `<city>` session + a runtime process (Claude Code / cursor /
 opencode) whose **system prompt is composed at spawn time** and whose
@@ -96,7 +97,7 @@ The name must not overlap with standard tooling — for example `agent` would
 duplicate cursor's name.
 
 ```
-<cli> [-h] {spawn,send,list,kill,close,usage,watch,setup} ...
+<cli> [-h] {spawn,send,list,kill,close,usage,watch,whoami,setup} ...
   Spawn + manage LLM agent sessions in git worktrees + tmux.
 ```
 
@@ -125,6 +126,8 @@ options:
   --first-action TEXT       Prose injected as the session's first instruction.
                             Per-role defaults may come from city config.
   --roles-dir DIR           Directory of role prompts. Default: <repo-root>/roles.
+  --env KEY=VALUE           Repeatable. Extra env injected into the window,
+                            merged over config-provided env (CLI wins).
   --switch                  Jump the attached tmux client to the new window.
                             Default off (operator view preserved).
   --dry-run                 Print the plan; touch nothing.
@@ -148,6 +151,12 @@ spec-fixed generic line "Follow your role prompt." — the first turn is
 always non-empty, delivered as a single paste-inject (literal text +
 separate Enter).
 
+**Identity env.** Spawn injects spec-fixed variables into the window:
+`AGENT_ROLE`, `AGENT_SLUG`, `AGENT_SESSION` (= `<role>_<slug>`), and
+`AGENT_CITY` — inherited by the runtime and every child process, so an
+agent can always learn its own name. The variable names never derive from
+`<cli>`, keeping role prompts portable across forks.
+
 **Exit codes:** `0` ok; `2` generic / name collision / model-unknown;
 `3` a protected main checkout has divergent local work; `4` pre-spawn hook
 aborted; `5` worktree-checkout drift.
@@ -157,7 +166,7 @@ aborted; `5` worktree-checkout drift.
 Deliver a prompt to a running session via tmux paste-inject.
 
 ```
-positional: session (e.g. polecat-<prefix>-XXXX), text
+positional: session (e.g. polecat_<prefix>-1234), text
 options: --force-mid-turn   Send even if the pane shows Running (best-effort).
 ```
 
@@ -177,7 +186,7 @@ state and minimal parsing:
 
 ```json
 {"session": "<city>", "windows": [
-  {"index": 3, "name": "polecat-x4f2", "pid": 12345}
+  {"index": 3, "name": "polecat_<prefix>-1234", "pid": 12345}
 ]}
 ```
 
@@ -233,7 +242,15 @@ was the opt-in.
 **Exit codes:** `0` the watched window disappeared (or was reaped); `2`
 generic; `4` window not found at first poll.
 
-### 2.8 `<cli> setup [--runtime r] [--model m] [--city] [--rig] [...]`
+### 2.8 `<cli> whoami [--output {table,json}]`
+
+Print the calling session's identity — role, slug, session, city — resolved
+via `$TMUX_PANE` (same mechanism as self-close), splitting the window name
+on the first underscore. A fallback for when the identity env was scrubbed.
+
+**Exit codes:** `0` ok; `2` generic; `4` not inside a managed agent window.
+
+### 2.9 `<cli> setup [--runtime r] [--model m] [--city] [--rig] [...]`
 
 SHOULD check that `<cli>` is on PATH.
 SHOULD deploy example/override configs into `<city-dir>` (creating the dir if
@@ -289,8 +306,10 @@ composed result.
 - MUST treat all orchestration-layer deployment identity as configuration, never code
 - MUST have a defined schema for config (city and rig); config keys mentioned in this spec are illustrative examples
 - MUST spawn each agent as one git worktree + one tmux window + one runtime session in a single `<cli> spawn <role> <slug>`.
-- MUST normalize the slug once, stripping a redundant leading `<role>-` so `polecat-polecat-*` worktrees never form.
-- SHOULD keep role names free of dashes so `<role>-<slug>` window names parse unambiguously (list emits only the joined name).
+- MUST normalize the slug once, stripping a redundant leading `<role>_` so `polecat_polecat_*` worktrees never form.
+- MUST name sessions `<role>_<slug>` uniformly (tmux window, worktree dir, `<session>` args); role names MUST NOT contain `_`, the slug is unrestricted — the name parses unambiguously on the first underscore.
+- MUST inject spec-fixed identity env (`AGENT_ROLE`, `AGENT_SLUG`, `AGENT_SESSION`, `AGENT_CITY`) into every agent window; the variable names never derive from `<cli>`.
+- SHOULD provide `<cli> whoami` resolving identity via `$TMUX_PANE`, as a fallback when the identity env is scrubbed.
 - MUST refuse to spawn (exit 2) when the worktree dir exists without `--reuse-worktree`, or when a tmux window of that name exists.
 - SHOULD support pre-spawn hook
 - MUST compose the system prompt and write it before handing a path to the runtime adapter.
@@ -302,7 +321,7 @@ composed result.
 - MUST keep arguments (example: role prompts) under the tmux command-arg length limit (example: a 16KB prompt could break spawn via tmux "command too long"); deliver the prompt by file path, not argv.
 - SHOULD allow runtimes to be added through config only (examples: opencode, claude, cursor)
 - MUST require a runtime to be TUI-in-tmux compatible (`<cli> send` paste-inject + `tmux capture-pane`); forbid ACP / headless / WebSocket transports that route I/O off the pane. MCP servers consumed by a TUI runtime are allowed.
-- SHOULD set claude code example build argv `claude --dangerously-skip-permissions --disallowedTools AskUserQuestion --settings <fleet-settings> --name <role>-<slug> --append-system-prompt-file <path> <first_turn>` (+ `--model`).
+- SHOULD set claude code example build argv `claude --dangerously-skip-permissions --disallowedTools AskUserQuestion --settings <fleet-settings> --name <role>_<slug> --append-system-prompt-file <path> <first_turn>` (+ `--model`).
 - claude-code: MUST disable `AskUserQuestion` so an unattended pane never stalls on a dialog.
 - claude-code: SHOULD recommend args in examples/config to disable unneeded MCP plugins (example: playwright) that could cause unneeded memory pressure.
 - claude-code: SHOULD inject `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` so cross-pane capture cannot misread ghost-text as a directive.
@@ -317,7 +336,7 @@ composed result.
 - SHOULD add the worktree with `git worktree add --detach <resolved-sha>`, never retargeting the shared main HEAD; resolve the ref then verify the worktree HEAD matches, raising on drift.
 - SHOULD default the worktree to detached HEAD at the integration tip;
 - MUST add agent worktrees against the city-dir mirror, never against the main checkout, so direct edits in the main checkout keep working exactly as before `<cli>` setup.
-- SHOULD keep mirrors and agent worktrees under `<city-dir>` (example: `<city-dir>/mirrors/<repo>`, `<city-dir>/worktrees/<role>-<slug>`), with the mirror referencing the main checkout.
+- SHOULD keep mirrors and agent worktrees under `<city-dir>` (example: `<city-dir>/mirrors/<repo>`, `<city-dir>/worktrees/<role>_<slug>`), with the mirror referencing the main checkout.
 - SHOULD FF-check mirror before worktree create
 - SHOULD protect the main checkout from agent git-writes
 
