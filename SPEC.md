@@ -352,7 +352,6 @@ composed result.
 - claude-code: MUST disable `AskUserQuestion` so an unattended pane never stalls on a dialog.
 - claude-code: SHOULD recommend args in examples/config to disable unneeded MCP plugins (example: playwright) that could cause unneeded memory pressure.
 - claude-code: SHOULD inject `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false` so cross-pane capture cannot misread ghost-text as a directive.
-- claude-code: SHOULD pre-trust the worktree path in `~/.claude.json` (atomic read-modify-write, flipping only `hasTrustDialogAccepted`) before exec.
 - claude-code: SHOULD poll the pane post-spawn and auto-accept the bypass-permissions dialog within 15s, failing open with a WARN on timeout.
 - cursor: SHOULD launch the bare `cursor-agent` TUI (never `-p`/headless),
 - cursor: SHOULD pre-trust the worktree by writing (example: writing ~/.cursor/projects/<sanitized>/.workspace-trusted)
