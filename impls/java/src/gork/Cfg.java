@@ -1,32 +1,57 @@
 package gork;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
-/** YAML config read by shelling out to yq (reflection-free; native-image clean). */
+import org.yaml.snakeyaml.Yaml;
+
+/** YAML config parsed with embedded SnakeYAML (no runtime yq dependency). */
 public final class Cfg {
-    static String loadPath() {
+    private static Map<String, Object> RAW;
+
+    @SuppressWarnings("unchecked")
+    private static synchronized Map<String, Object> raw() {
+        if (RAW != null) return RAW;
         String p = System.getenv("GORK_CONFIG");
         if (p == null || p.isEmpty()) p = System.getenv("HOME") + "/.config/gork/city.yaml";
-        return p;
+        Map<String, Object> m = new LinkedHashMap<>();
+        try {
+            Object loaded = new Yaml().load(Files.readString(Path.of(p)));
+            if (loaded instanceof Map<?, ?> mm) {
+                for (Map.Entry<?, ?> e : mm.entrySet()) m.put(String.valueOf(e.getKey()), e.getValue());
+            }
+        } catch (Exception ignore) {
+            // missing/unreadable config -> empty map (callers default)
+        }
+        RAW = m;
+        return RAW;
     }
 
-    // Quote every segment so hyphens (claude-code) don't parse as subtraction.
-    static String ypath(String... keys) {
-        StringBuilder sb = new StringBuilder(".");
-        for (String k : keys) sb.append("[\"").append(k).append("\"]");
-        return sb.toString();
+    private static Object navigate(String... keys) {
+        Object cur = raw();
+        for (String k : keys) {
+            if (!(cur instanceof Map<?, ?> mm)) return null;
+            cur = mm.get(k);
+        }
+        return cur;
     }
 
-    public static String get(String... keys) {
-        return Core.shOut("yq", ypath(keys) + " // \"\"", loadPath()).strip();
+    private static String scalar(Object v) {
+        if (v == null) return "";
+        if (v instanceof Boolean b) return b ? "true" : "false";
+        return String.valueOf(v);
     }
+
+    public static String get(String... keys) { return scalar(navigate(keys)); }
 
     public static List<String> list(String... keys) {
-        String out = Core.shOut("yq", ypath(keys) + "[]", loadPath());
         List<String> r = new ArrayList<>();
-        for (String ln : out.split("\n", -1)) {
-            if (!ln.isBlank()) r.add(ln.strip());
+        if (navigate(keys) instanceof List<?> l) {
+            for (Object e : l) r.add(scalar(e));
         }
         return r;
     }

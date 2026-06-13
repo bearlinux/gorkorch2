@@ -1,13 +1,23 @@
 #!/usr/bin/env bash
 # Build gork-java. `build.sh classes` (fast, for dev) or `build.sh native`.
+# Dependencies are jars fetched by deps.sh into lib/ (no Maven/Gradle).
 set -euo pipefail
 DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 GV=${GRAALVM_HOME:-$HOME/apps/graalvm-jdk-25.0.3+9.1}
 mode=${1:-classes}
+
+JARS=$(bash "$DIR/deps.sh" classpath)
+[[ -n "$JARS" && ! -e "${JARS%%:*}" ]] && { echo "deps missing; run: bash $DIR/deps.sh fetch" >&2; exit 1; }
+
 rm -rf "$DIR/classes"; mkdir -p "$DIR/classes"
 # shellcheck disable=SC2046
-"$GV/bin/javac" -d "$DIR/classes" $(find "$DIR/src" -name '*.java')
+"$GV/bin/javac" ${JARS:+-cp "$JARS"} -d "$DIR/classes" $(find "$DIR/src" -name '*.java')
+
 if [[ "$mode" == native ]]; then
-  "$GV/bin/native-image" --no-fallback -cp "$DIR/classes" gork.Main -o "$DIR/gork"
+  CP="$DIR/classes"; [[ -n "$JARS" ]] && CP="$JARS:$DIR/classes"
+  NI_CFG=""
+  [[ -d "$DIR/native-config" ]] && NI_CFG="-H:ConfigurationFileDirectories=$DIR/native-config"
+  # shellcheck disable=SC2086
+  "$GV/bin/native-image" --no-fallback $NI_CFG -cp "$CP" gork.Main -o "$DIR/gork"
 fi
 echo "build $mode ok"
