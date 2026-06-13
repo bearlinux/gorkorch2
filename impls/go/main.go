@@ -22,10 +22,18 @@ func main() {
 		err = cmdList(rest)
 	case "send":
 		err = cmdSend(rest)
+	case "kill":
+		err = cmdKill(rest)
 	case "close":
 		err = cmdClose(rest)
+	case "usage":
+		err = cmdUsage(rest)
+	case "watch":
+		err = cmdWatch(rest)
 	case "whoami":
 		err = cmdWhoami(rest)
+	case "setup":
+		err = cmdSetup(rest)
 	case "-h", "--help":
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(exGeneric)

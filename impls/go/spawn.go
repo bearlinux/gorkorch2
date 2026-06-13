@@ -76,8 +76,9 @@ func cmdSpawn(args []string) error {
 	if runtime == "" {
 		runtime = cfg.get("fallback_runtime")
 	}
-	if runtime != "claude-code" {
-		return errf(exGeneric, "runtime not in the go vertical: %s (only claude-code)", runtime)
+	rt, err := adapterFor(runtime)
+	if err != nil {
+		return err
 	}
 	modelIn := cliModel
 	if modelIn == "" {
@@ -105,7 +106,7 @@ func cmdSpawn(args []string) error {
 	}
 	cityDir := envOr("GORK_CITY_DIR", expandTilde(cfg.get("city_dir")))
 	worktree := filepath.Join(cityDir, "worktrees", session)
-	promptPath := ccPromptPath(worktree)
+	promptPath := rt.promptPath(worktree)
 
 	// collision checks (no session side effects, so --dry-run stays clean)
 	if windowExists(session) {
@@ -154,8 +155,8 @@ func cmdSpawn(args []string) error {
 		}
 	}
 
-	if err := composePrompt(role, rolesDir, worktree, promptPath, cfg); err != nil {
-		return errf(exGeneric, "compose prompt: %v", err)
+	if err := rt.writePrompt(role, rolesDir, worktree, promptPath, cfg); err != nil {
+		return errf(exGeneric, "write prompt: %v", err)
 	}
 
 	ensureSession()
@@ -165,16 +166,16 @@ func cmdSpawn(args []string) error {
 		"AGENT_SESSION=" + session,
 		"AGENT_CITY=" + os.Getenv("GORK_CITY"),
 	}
-	env = append(env, ccEnv()...)
+	env = append(env, rt.env()...)
 	env = append(env, cliEnvs...)
 
-	argv := ccBuildArgv(session, promptPath, model, cfg)
+	argv := rt.buildArgv(session, promptPath, model, cfg)
 	if err := newWindow(session, worktree, env, argv); err != nil {
 		worktreeRemove(mirror, "", worktree)
 		return err
 	}
 
-	ccPostSpawn(session)
+	rt.postSpawn(session, worktree)
 	pasteInject(session, firstTurn)
 	if switchW {
 		_ = tCmd("select-window", "-t", session).Run()

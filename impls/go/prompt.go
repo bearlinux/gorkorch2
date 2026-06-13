@@ -60,11 +60,8 @@ func composePlan(role, rolesDir, worktree string, cfg *config) []string {
 	return out
 }
 
-// Concatenate present layers (blank-line joined) into out. Absent layers skip.
-func composePrompt(role, rolesDir, worktree, out string, cfg *config) error {
-	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
-		return err
-	}
+// Concatenate present layers (blank-line joined). Absent layers are skipped.
+func composeString(role, rolesDir, worktree string, cfg *config) string {
 	var b strings.Builder
 	first := true
 	for _, name := range cfg.list("layers") {
@@ -82,5 +79,12 @@ func composePrompt(role, rolesDir, worktree, out string, cfg *config) error {
 		first = false
 		b.Write(data)
 	}
-	return os.WriteFile(out, []byte(b.String()), 0o644)
+	return b.String()
+}
+
+func composePrompt(role, rolesDir, worktree, out string, cfg *config) error {
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(out, []byte(composeString(role, rolesDir, worktree, cfg)), 0o644)
 }

@@ -1,51 +1,49 @@
 # gork-go
 
-The **Go** implementation of `gork` — the bake-off's compiled-binary contender.
-Scope is the **§4.1 vertical**: `spawn`, `list`, `send`, `close`, `whoami`
-against the `claude-code` runtime. (Deferred: `kill watch usage setup`,
-cursor/opencode — they add no new language signal at the vertical level.)
+The **Go** implementation of `gork` — the bake-off's minimal-toolchain contender.
+**Full spec surface**: all nine commands
+(`spawn send list kill close usage watch whoami setup`) and all three runtime
+adapters (claude-code, cursor, opencode).
 
 ## Dependencies
 
-- Build: Go 1.25, `gopkg.in/yaml.v3` (fetched at build time; the binary is hermetic)
-- Runtime on the target: **nothing** beyond `git` + `tmux` (and `jq` only for the
-  conformance assertions). No language runtime, no registry fetch.
+- Build: Go 1.25, `gopkg.in/yaml.v3` (fetched at build time; the binary embeds it).
+- Runtime on the target: **nothing** beyond `git` + `tmux`. No language runtime, no
+  registry fetch. (`jq` only for the conformance assertions.)
 
-## Build & install
-
-```bash
-cd impls/go && go build -o gork .          # hermetic static binary
-ln -s "$PWD/gork" ~/.local/bin/gork-go     # coexists with gork-bash
-```
-
-The binary reads the **same** contract as every impl: env vars (`GORK_CONFIG`,
-`GORK_CITY`, `GORK_CITY_DIR`, `GORK_TMUX_SOCKET`, `GORK_AUTOACCEPT_TIMEOUT`), the
-same YAML config, the same `{session,windows[]}` JSON, the same exit codes.
-
-## Test
-
-It passes the **same** language-neutral conformance suite as bash, restricted to
-the vertical subset:
+## Dependencies — confirm you're current
 
 ```bash
-go build -C impls/go -o gork .
-bash conformance/run.sh "$PWD/impls/go/gork" "00 11 12 23 24 31 32"   # 7/7
+bash impls/go/deps.sh check     # go list -m -u all; a [v..] bracket = newer exists
+bash impls/go/deps.sh update    # go get -u ./... && go mod tidy
+```
+`yaml.v3 v3.0.1` is current (no bracket). A bracketed `check.v1` may appear — it's
+a transitive *test-only* dep of yaml.v3, not compiled into `gork`.
+
+## Build & test
+
+```bash
+go build -C impls/go -o gork .                      # native binary (Go has no separate native step)
+bash conformance/run.sh "$PWD/impls/go/gork"        # full suite 13/13
 ```
 
-## Scorecard (go, measured 2026-06-13)
+## Three-way scorecard (measured 2026-06-13)
 
-| Metric | Value | vs bash |
-|---|---|---|
-| Deploy artifact | single hermetic binary, **3.86 MB** | bash ships source needing `bash≥4 yq` present |
-| Cold start, `gork list` p50 | **~3.8 ms** | bash ~4.7 ms |
-| LOC (vertical: 5 cmds + claude adapter) | **950** | bash 765 for the *full* 9-cmd surface |
-| Runtime deps on target | git, tmux (jq for tests) | git, tmux, **yq** (config), bash≥4 |
+| Metric | bash (full) | **go (full)** | java (full, native) |
+|---|---|---|---|
+| Deploy artifact | source tree | **3.96 MB binary** | 15.3 MB binary |
+| Runtime deps (beyond git/tmux) | `yq`, `bash≥4` | **none** | none |
+| Cold start, `gork list` p50 | ~4.7 ms | **~3.8 ms** | ~3.7 ms |
+| LOC | 765 | 1319 | ~1150 |
+| Build | none | **`go build` (fast)** | native-image (~23 s) |
+| Conformance | 13/13 | 13/13 | 13/13 |
 
-Notes for the cross-language comparison:
-- **Deploy:** Go wins cleanly — one `scp`-able binary, nothing assumed on the box
-  but git/tmux. Bash needs `bash≥4` (macOS 3.2 gap) + `yq`.
-- **Velocity tax:** Go is more verbose per feature (explicit error returns, no
-  shell-out terseness), but the `set -e` foot-guns that bit bash three times
-  simply don't exist — exit codes are an explicit `*exitErr` type.
-- **Same harness:** zero Go-specific test code; the bash-era `conformance/run.sh`
-  validated the Go binary unchanged, which is the whole point of the hedge.
+### Why Go is the production recommendation
+
+- **Smallest self-contained binary** (3.96 MB) needing nothing but git/tmux — the
+  cleanest deploy of the three.
+- **Fastest, simplest build** — `go build`, no native-image step, no jar fetch.
+- **Startup ties the field** (~3.8 ms) and exit codes are a typed `*exitErr` (the
+  `set -e` foot-guns that bit bash can't occur).
+- More verbose than bash per feature (1319 vs 765 LOC) — the one axis bash wins —
+  but the robustness and deploy story more than compensate.
