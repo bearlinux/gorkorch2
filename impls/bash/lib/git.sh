@@ -34,6 +34,14 @@ worktree_add_detached(){
 
 worktree_remove(){
   local m=$1 force=$2 wt=$3
-  git -C "$m" worktree remove ${force:+--force} "$wt" 2>/dev/null
+  git -C "$m" worktree remove ${force:+--force} "$wt" 2>/dev/null || true
   git -C "$m" worktree prune 2>/dev/null || true
+}
+
+# Dirty = uncommitted tracked changes or untracked files, excluding gork's own
+# metadata (.gorkorch/, .stub-env). Used by kill to refuse without --force.
+is_dirty(){
+  local wt=$1 out
+  out=$(git -C "$wt" status --porcelain 2>/dev/null | grep -vE '\.gorkorch(/|$)|\.stub-env$' || true)
+  [[ -n "$out" ]]
 }

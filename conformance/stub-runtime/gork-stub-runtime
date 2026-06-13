@@ -4,7 +4,7 @@
 # (so a real-runtime argv falls through to idle). Modes: idle|running|input-wait.
 mode=idle
 for a in "$@"; do
-  case "$a" in running|input-wait|idle) mode=$a; break;; esac
+  case "$a" in running|input-wait|idle|usage|garbage) mode=$a; break;; esac
 done
 
 # Dump identity env + cwd so lifecycle tests can verify injection.
@@ -17,6 +17,8 @@ done
 case "$mode" in
   running)    printf '\n\xe2\xa0\x8b Working (12.3k tokens)\n' ;;
   input-wait) printf '\n> waiting for user input\n' ;;
+  usage)      printf '\nCurrent usage\n5-hour limit: 42%% remaining\nWeekly limit: 73%% remaining\n' ;;
+  garbage)    printf '\nsome unrelated banner with no usage numbers\n' ;;
   *)          printf '\n* Done. (end of turn)\n> \n' ;;
 esac
 # Stay alive so the window/pane persists for list/close/classify.

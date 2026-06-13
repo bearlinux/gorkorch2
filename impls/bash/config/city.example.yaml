@@ -1,0 +1,42 @@
+# gork city config — fleet-owned, shared across every consumer repo.
+# Copy to $GORK_CONFIG (default ~/.config/gork/city.yaml) and edit. All
+# deployment identity lives here; the code carries none.
+city: mycity                       # names the shared tmux session
+city_dir: ~/.local/share/gork      # mirrors/ + worktrees/ live under here
+default_runtime: claude-code
+fallback_runtime: claude-code
+layers: [user, city, role, repo]   # prompt composition order (general -> specific)
+
+# Optional explicit paths for the user/city prompt layers:
+# layer_files:
+#   user: ~/.config/gork/user.agents.md
+#   city: ~/.local/share/gork/city.agents.md
+
+models:
+  fast: <model>
+  deep: <model>
+
+roles:
+  polecat:  { ephemeral: true,  runtime: claude-code, first_turn: "Follow your role prompt." }
+  reviewer: { ephemeral: true,  runtime: claude-code }
+  mayor:    { ephemeral: false, persistent: true }
+  deacon:   { ephemeral: false, persistent: true }
+
+runtimes:
+  claude-code:
+    bin: claude
+    # settings: ~/.config/gork/claude-settings.json
+    idle_patterns:    ["waiting for user input", "end of turn"]
+    midturn_patterns: ["esc to interrupt", "tokens)"]
+  cursor:
+    bin: cursor-agent
+    idle_patterns:    ["waiting for user input"]
+    midturn_patterns: ["Running", "tokens"]
+  opencode:
+    bin: opencode
+    idle_patterns:    ["waiting for user input"]
+    midturn_patterns: ["working"]
+
+repos:
+  myrepo: { path: /abs/path/to/checkout, default_branch: master }
+default_repo: myrepo
