@@ -166,10 +166,23 @@ Refuses by default when the pane is mid-turn; runtime-aware liveness detection.
 
 ### 2.3 `<cli> list [--output {table,json}]`
 
-List live agent windows in the shared `<city>` session (index/name/cwd/pid).
+List live agent windows in the shared `<city>` session.
 
-**Exit codes:** `0` ok — including empty output when no agents or no session
-exist (not an error); `2` generic.
+JSON output is the canonical machine contract; `table` is human-only and
+carries no compatibility promise. Fields are deliberately limited to live
+facts tmux reports directly — lightweight, easily inspectable, no stored
+state and minimal parsing:
+
+```json
+{"session": "<city>", "windows": [
+  {"index": 3, "name": "polecat-x4f2", "pid": 12345}
+]}
+```
+
+The schema evolves additive-only; consumers MUST ignore unknown fields.
+
+**Exit codes:** `0` ok — including an empty `windows` list when no agents or
+no session exist (not an error); `2` generic.
 
 ### 2.4 `<cli> kill [session] [--repo R] [--force] [--all-stopped]`
 
@@ -311,5 +324,6 @@ composed result.
 - SHOULD resolve the calling pane's own window for self-close via `$TMUX_PANE`, returning None on any ambiguity so close refuses rather than killing the wrong window.
 - MUST provide clear error reporting and exit codes: shared core `0` ok / `1` reserved for unexpected crashes (never assigned a meaning) / `2` generic or bad arguments, with command-specific meanings starting at `3`.
 - MUST align `3` = precondition refused (overridable) and `4` = target not found across `send`/`kill`/`close`, so callers (deacon, idle-reaper, watch loops) can distinguish "busy, retry later" from "gone" without parsing stderr.
+- MUST treat `list --output json` as the canonical machine interface: an object envelope `{session, windows[]}` evolving additive-only, with window fields limited to live tmux facts (index, name, pid) — no stored state.
 - SHOULD support memory cap if available via cgroup to be enabled/configured
 - SHOULD avoid frontmatter in prompts, only put models/settings in config files.
