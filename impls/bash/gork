@@ -152,7 +152,7 @@ resolve_window(){
 # Agent worktrees are added against the city-dir mirror, never the main checkout,
 # so direct edits in main keep working exactly as before. (SPEC §4)
 
-mirror_path(){ printf '%s/mirrors/%s' "${GORK_CITY_DIR}" "$1"; }   # repo name
+mirror_path(){ printf '%s/mirrors/%s' "$(resolve_city_dir)" "$1"; }   # repo name (under the resolved city-dir)
 
 # Clone the main checkout into the city-dir mirror (referencing main's objects).
 ensure_mirror(){
@@ -207,15 +207,35 @@ is_dirty(){
 # configured layer files (default order user -> city -> role -> rig/repo),
 # blank-line joined, no templating. (SPEC §3.2) Source-once.
 
-# Resolve a layer name to a single file path (which may not exist).
+# Resolve a layer name to a single file path (which may not exist). An explicit
+# .layer_files entry {name, path, relative_to?} overrides the built-in location:
+# path is used as-is when absolute (/... or ~/...), else resolved against
+# relative_to (worktree|city_dir|role_dir|home|cwd). (SPEC §3.2)
 layer_path(){
-  local name=$1 role=$2 roles_dir=$3 worktree=$4 p
+  local name=$1 role=$2 roles_dir=$3 worktree=$4 p rel
+  export GK_LNAME="$name"
+  p=$(config_get '(.layer_files // []) | map(select(.name == strenv(GK_LNAME))) | .[0].path')
+  if [[ -n "$p" ]]; then
+    case "$p" in
+      /*|"~"*) expand_tilde "$p"; return 0;;
+    esac
+    rel=$(config_get '(.layer_files // []) | map(select(.name == strenv(GK_LNAME))) | .[0].relative_to')
+    local base
+    case "$rel" in
+      worktree) base=$worktree;;
+      city_dir) base=$(resolve_city_dir);;
+      role_dir) base="$roles_dir/$role";;
+      home)     base=$HOME;;
+      *)        base=$PWD;;            # cwd (and the schema-guarded default)
+    esac
+    printf '%s/%s' "$base" "$p"; return 0
+  fi
   case "$name" in
     role) printf '%s/%s/agents.md' "$roles_dir" "$role";;
     repo) printf '%s/AGENTS.md' "$worktree";;
-    user) p=$(config_get '.layer_files.user'); [[ -n "$p" ]] && expand_tilde "$p" || printf '%s/user.agents.md' "$HOME/.config/gork";;
-    city) p=$(config_get '.layer_files.city'); [[ -n "$p" ]] && expand_tilde "$p" || printf '%s/city.agents.md' "${GORK_CITY_DIR:-.}";;
-    *)    p=$(config_get ".layer_files.$name"); [[ -n "$p" ]] && expand_tilde "$p";;
+    user) printf '%s/gork/user.agents.md' "${XDG_CONFIG_HOME:-$HOME/.config}";;
+    city) printf '%s/city.agents.md' "$(resolve_city_dir)";;
+    *)    : ;;                          # custom layer with no entry -> skipped
   esac
 }
 
@@ -290,13 +310,12 @@ cc_prompt_path(){ printf '%s/.gorkorch/.spawn/system-prompt.md' "$1"; }   # work
 # default 'claude'. First turn is delivered by paste-inject (SPEC §2.1), not argv.
 cc_build_argv(){
   local session=$1 prompt=$2 model=$3 bin settings
-  bin=$(config_get '.runtimes.claude-code.bin'); bin=${bin:-claude}
-  settings=$(config_get '.runtimes.claude-code.settings')
+  bin=$(rt_get '.bin'); bin=${bin:-claude}
+  settings=$(rt_get '.settings')
   RT_ARGV=("$bin" --dangerously-skip-permissions --disallowedTools AskUserQuestion)
   [[ -n "$settings" ]] && RT_ARGV+=(--settings "$(expand_tilde "$settings")")
   RT_ARGV+=(--name "$session" --append-system-prompt-file "$prompt")
-  # Extra args from config (e.g. disable unneeded MCP plugins). (§353)
-  local xa; while IFS= read -r xa; do [[ -n "$xa" ]] && RT_ARGV+=("$xa"); done < <(config_list '.runtimes.claude-code.extra_args')
+  # extra_args are appended uniformly by cmd_spawn (with ${var} interpolation).
   [[ -n "$model" ]] && RT_ARGV+=(--model "$model")
   return 0   # never let the trailing [[ ]] && ... leak a nonzero status under set -e
 }
@@ -338,7 +357,7 @@ cursor_write_prompt(){
 
 cursor_build_argv(){
   local session=$1 prompt=$2 model=$3 bin
-  bin=$(config_get '.runtimes.cursor.bin'); bin=${bin:-cursor-agent}
+  bin=$(rt_get '.bin'); bin=${bin:-cursor-agent}
   RT_ARGV=("$bin")                       # bare TUI; prompt comes from the rule file
   [[ -n "$model" ]] && RT_ARGV+=(--model "$model")
   return 0
@@ -357,13 +376,13 @@ cursor_post_spawn(){
 # while to come up + trust); no-op if no patterns configured. (SPEC §2.1, cursor)
 cursor_wait_input_ready(){
   local session=$1 timeout=${GORK_INPUT_WAIT_TIMEOUT:-45} i iters p cap has=0
-  while read -r p; do [[ -n "$p" ]] && { has=1; break; }; done < <(config_list '.runtimes.cursor.input_ready_patterns')
+  while read -r p; do [[ -n "$p" ]] && { has=1; break; }; done < <(rt_list '.input_ready_patterns')
   [[ $has -eq 1 ]] || return 0
   iters=$(( timeout * 5 ))
   for (( i=0; i<iters; i++ )); do
     cap=$(_t capture-pane -t "$session" -p 2>/dev/null || true)
     while read -r p; do [[ -z "$p" ]] && continue; case "$cap" in *"$p"*) return 0;; esac; done \
-      < <(config_list '.runtimes.cursor.input_ready_patterns')
+      < <(rt_list '.input_ready_patterns')
     sleep 0.2
   done
   return 0
@@ -394,11 +413,105 @@ JSON
 
 oc_build_argv(){
   local session=$1 prompt=$2 model=$3 bin role
-  bin=$(config_get '.runtimes.opencode.bin'); bin=${bin:-opencode}
+  bin=$(rt_get '.bin'); bin=${bin:-opencode}
   role=${session%%_*}
   RT_ARGV=("$bin" --agent "$role")
   [[ -n "$model" ]] && RT_ARGV+=(--model "$model")
   return 0
+}
+
+# ===== lib/spawn_ctx.sh =====
+# lib/spawn_ctx.sh — spawn-time context: ${var} interpolation, the effective
+# runtime (runtime record ⊕ role runtime_overrides), and hook execution. (SPEC §2.1)
+
+# CTX holds the documented interpolation scalars; EFF_RT_FILE holds the merged
+# runtime record the adapters/hooks read. Both are set by cmd_spawn.
+declare -A CTX=()
+EFF_RT_FILE=""
+
+# A runtime is known if it is a built-in adapter or a config-defined runtime.
+runtime_known(){ [[ "$(_rt_pfx "$1")" != generic ]] || [[ -n "$(config_get ".runtimes.\"$1\".bin")" ]]; }
+
+# Look up an interpolation var: documented scalar (CTX) first, then a real env var.
+ctx_lookup(){
+  local k=$1 v
+  if [[ -n "${CTX[$k]+x}" ]]; then printf '%s' "${CTX[$k]}"; return 0; fi
+  if v=$(printenv "$k"); then printf '%s' "$v"; return 0; fi
+  return 1
+}
+
+# Interpolate ${var} in $1 from the spawn context. $$ -> literal $, $${ -> literal
+# ${. An unknown ${var} aborts the spawn (exit 2). (SPEC §2.1)
+interp(){
+  local s=$1; local out="" i=0 n=${#s} ch nx
+  while (( i < n )); do
+    ch=${s:i:1}
+    if [[ "$ch" == '$' ]]; then
+      nx=${s:i+1:1}
+      if   [[ "$nx" == '$' ]]; then out+='$'; i=$((i+2)); continue
+      elif [[ "$nx" == '{' ]]; then
+        local rest=${s:i+2} name
+        [[ "$rest" == *'}'* ]] || die "$EXIT_GENERIC" "unterminated \${ in: $s"
+        name=${rest%%\}*}
+        local val; val=$(ctx_lookup "$name") || die "$EXIT_GENERIC" "unknown \${$name} in: $s"
+        out+="$val"; i=$(( i + 3 + ${#name} )); continue
+      else out+='$'; i=$((i+1)); continue; fi
+    fi
+    out+="$ch"; i=$((i+1))
+  done
+  printf '%s' "$out"
+}
+
+# Compute the effective runtime record (runtime ⊕ role runtime_overrides) into
+# EFF_RT_FILE: scalars/lists replace, maps (extra_env) shallow-merge. (SPEC §2.1)
+compute_effective_runtime(){
+  EFF_RT_FILE=$(mktemp)
+  export GK_RT="$1" GK_ROLE="$2"
+  # yq's `*` deep-merge gives exactly the spec semantics: scalars/lists are
+  # replaced by the override, maps (extra_env) shallow-merge.
+  yq '( .runtimes[strenv(GK_RT)] // {} ) * ( .roles[strenv(GK_ROLE)].runtime_overrides // {} )' \
+    "$(config_file)" > "$EFF_RT_FILE" 2>/dev/null || printf '{}\n' > "$EFF_RT_FILE"
+}
+
+# Effective-runtime accessors (read EFF_RT_FILE).
+rt_get(){ require_cmd yq; yq "$1 // \"\"" "$EFF_RT_FILE" 2>/dev/null; }
+rt_list(){ require_cmd yq; yq "$1[]" "$EFF_RT_FILE" 2>/dev/null; }
+rt_env_lines(){ require_cmd yq; yq '(.extra_env // {}) | to_entries | .[] | .key + "=" + (.value | tostring)' "$EFF_RT_FILE" 2>/dev/null; }
+
+# A one-line display of a hook (script + interpolated args) for --dry-run.
+hook_display(){
+  local key=$1 tag; tag=$(yq "$key | tag" "$EFF_RT_FILE" 2>/dev/null)
+  case "$tag" in
+    '!!str') rt_get "$key";;
+    '!!map')
+      local script; script=$(yq "$key.script // \"\"" "$EFF_RT_FILE" 2>/dev/null)
+      local a out="$script"
+      while IFS= read -r a; do [[ -z "$a" ]] && continue; out+=" $(interp "$a")"; done < <(yq "($key.args // [])[]" "$EFF_RT_FILE" 2>/dev/null)
+      printf '%s' "$out";;
+  esac
+}
+
+# Run a per-runtime hook from EFF_RT_FILE. $1=hook key, $2=cwd. Identity env is
+# exported; {script,args} args are ${var}-interpolated. Returns the hook's status.
+run_hook(){
+  local key=$1 cwd=$2 tag; tag=$(yq "$key | tag" "$EFF_RT_FILE" 2>/dev/null)
+  case "$tag" in
+    '!!str')
+      local cmd; cmd=$(rt_get "$key"); [[ -n "$cmd" ]] || return 0
+      ( cd "$cwd" 2>/dev/null || cd /
+        AGENT_ROLE=$role AGENT_SLUG=$slug AGENT_SESSION=$session AGENT_CITY=${GORK_CITY:-} \
+          bash -c "$cmd" );;
+    '!!map')
+      local script; script=$(yq "$key.script // \"\"" "$EFF_RT_FILE" 2>/dev/null)
+      [[ -n "$script" ]] || return 0
+      script=$(expand_tilde "$script")
+      local -a hargs=(); local a
+      while IFS= read -r a; do hargs+=("$(interp "$a")"); done < <(yq "($key.args // [])[]" "$EFF_RT_FILE" 2>/dev/null)
+      ( cd "$cwd" 2>/dev/null || cd /
+        export AGENT_ROLE=$role AGENT_SLUG=$slug AGENT_SESSION=$session AGENT_CITY=${GORK_CITY:-}
+        if [[ ${#hargs[@]} -gt 0 ]]; then "$script" "${hargs[@]}"; else "$script"; fi );;
+    *) return 0;;
+  esac
 }
 
 # ===== commands/spawn.sh =====
@@ -416,12 +529,12 @@ _rt_wait_input_ready(){ local f="$(_rt_pfx "$1")_wait_input_ready"; declare -F "
 
 # Generic config-defined runtime (§349): any runtime not built-in is driven by
 # config (.runtimes.<name>.{bin,args,prompt_file}); $GORK_RT_NAME carries the name.
-generic_prompt_path(){ local pf; pf=$(config_get ".runtimes.\"$GORK_RT_NAME\".prompt_file"); printf '%s/%s' "$1" "${pf:-.gorkorch/.spawn/system-prompt.md}"; }
+generic_prompt_path(){ local pf; pf=$(rt_get '.prompt_file'); printf '%s/%s' "$1" "${pf:-.gorkorch/.spawn/system-prompt.md}"; }
 generic_build_argv(){
   local session=$1 prompt=$2 model=$3 bin a
-  bin=$(config_get ".runtimes.\"$GORK_RT_NAME\".bin")
+  bin=$(rt_get '.bin'); bin=${bin:-$GORK_RT_NAME}
   RT_ARGV=("$bin")
-  while IFS= read -r a; do [[ -n "$a" ]] && RT_ARGV+=("$a"); done < <(config_list ".runtimes.\"$GORK_RT_NAME\".args")
+  while IFS= read -r a; do [[ -n "$a" ]] && RT_ARGV+=("$a"); done < <(rt_list '.args')
   [[ -n "$model" ]] && RT_ARGV+=(--model "$model")
   return 0
 }
@@ -464,31 +577,52 @@ cmd_spawn(){
   local slug session; slug=$(normalize_slug "$role" "$slug_in"); session=$(session_name "$role" "$slug")
 
   # Resolve deployment values (cli > config > default).
-  local repo repo_path main branch runtime model first_turn roles_dir city_dir worktree
+  local repo repo_path main branch runtime model first_turn roles_dir city_dir worktree mirror forge_url
   repo=$(resolve "$cli_repo" '.default_repo' '')
   [[ -n "$repo" ]] || die "$EXIT_GENERIC" "no repo: pass --repo or set .default_repo"
   repo_path=$(config_get ".repos.\"$repo\".path"); main=$(expand_tilde "$repo_path")
   [[ -n "$main" ]] || die "$EXIT_GENERIC" "repo path unknown for: $repo"
   branch=$(resolve "$cli_branch" ".repos.\"$repo\".default_branch" master)
+  forge_url=$(config_get ".repos.\"$repo\".forge_url")
   runtime=$(resolve "$cli_runtime" ".roles.\"$role\".runtime" "$(config_get .default_runtime)")
   [[ -n "$runtime" ]] || runtime=$(config_get .fallback_runtime)
-  export GORK_RT_NAME=$runtime
-  # A non-built-in runtime must be config-defined (§349); else it's unknown.
-  if [[ "$(_rt_pfx "$runtime")" == generic && -z "$(config_get ".runtimes.\"$runtime\".bin")" ]]; then
-    die "$EXIT_GENERIC" "unknown runtime: $runtime"
+
+  # Model: --model (a bare id, or a <runtime>:<model> tuple that also reselects
+  # the runtime) > role override default_model > runtime default_model. (SPEC §2.1)
+  local model_explicit=""
+  if [[ "$cli_model" == *:* ]]; then
+    local mrt=${cli_model%%:*}
+    runtime_known "$mrt" || die "$EXIT_GENERIC" "unknown runtime in --model: $mrt"
+    runtime=$mrt; model_explicit=${cli_model#*:}
+  elif [[ -n "$cli_model" ]]; then
+    model_explicit=$cli_model
   fi
-  local model_in=$cli_model
-  [[ -z "$model_in" ]] && model_in=$(config_get ".roles.\"$role\".model")
-  if [[ -n "$model_in" ]]; then local r; r=$(config_get ".models.\"$model_in\""); model=${r:-$model_in}; else model=""; fi
+  runtime_known "$runtime" || die "$EXIT_GENERIC" "unknown runtime: $runtime"
+  export GORK_RT_NAME=$runtime
+
+  city_dir=$(resolve_city_dir)
+  worktree="$city_dir/worktrees/$session"
+  roles_dir=${cli_roles_dir:-$city_dir/roles}
+  mirror=$(mirror_path "$repo")
+
+  # Effective runtime = runtime record ⊕ role runtime_overrides; read via rt_*
+  # by the adapters, hooks, and extra_args/extra_env below.
+  compute_effective_runtime "$runtime" "$role"
+  model=$model_explicit
+  [[ -z "$model" ]] && model=$(rt_get '.default_model')
+
   first_turn=$cli_first
   [[ -z "$first_turn" ]] && first_turn=$(config_get ".roles.\"$role\".first_turn")
   [[ -z "$first_turn" ]] && first_turn="Follow your role prompt."
-  roles_dir=${cli_roles_dir:-$_here/config/roles}
-  city_dir=$(resolve_city_dir)
-  worktree="$city_dir/worktrees/$session"
 
   _rt_source "$runtime" || die "$EXIT_GENERIC" "unknown runtime: $runtime"
   local prompt_path; prompt_path=$(_rt_prompt_path "$runtime" "$worktree")
+
+  # Interpolation context for extra_args / extra_env / hook args (SPEC §2.1).
+  CTX=( [role]="$role" [slug]="$slug" [session]="$session" [city]="${GORK_CITY:-}"
+        [city_dir]="$city_dir" [repo]="$repo" [repo_path]="$main" [branch]="$branch"
+        [runtime]="$runtime" [model]="$model" [worktree]="$worktree" [mirror]="$mirror"
+        [forge_url]="$forge_url" [first_action]="$first_turn" [roles_dir]="$roles_dir" )
 
   # --- collision checks (no session side effects, so --dry-run stays clean) ---
   if window_exists "$session"; then die "$EXIT_GENERIC" "tmux window already exists: $session"; fi
@@ -506,24 +640,22 @@ cmd_spawn(){
     printf '  first turn: %s\n' "$first_turn"
     printf '  env:        AGENT_ROLE=%s AGENT_SLUG=%s AGENT_SESSION=%s AGENT_CITY=%s\n' \
       "$role" "$slug" "$session" "${GORK_CITY:-}"
-    local _h _mc
-    _h=$(config_get .pre_spawn_hook); [[ -n "$_h" ]] && printf '  pre-spawn:  %s\n' "$_h"
+    local _hs _hr _mc
+    _hs=$(hook_display .pre_spawn_hook);   [[ -n "$_hs" ]] && printf '  pre-spawn:  %s\n' "$_hs"
+    _hr=$(hook_display .pre_runtime_hook); [[ -n "$_hr" ]] && printf '  pre-runtime: %s\n' "$_hr"
     _mc=$(config_get .mem_cap); [[ -n "$_mc" ]] && printf '  mem cap:    %s (systemd-run)\n' "$_mc"
     printf '  prompt (%s):\n' "$prompt_path"
     printf '  prompt layers:\n'
     compose_plan "$role" "$roles_dir" "$worktree"
+    rm -f "$EFF_RT_FILE"
     return 0
   fi
 
-  # --- pre-spawn hook (§337): runs before any side effects; abort -> exit 4 ---
-  local hook; hook=$(config_get .pre_spawn_hook)
-  if [[ -n "$hook" ]]; then
-    AGENT_ROLE=$role AGENT_SLUG=$slug AGENT_SESSION=$session AGENT_CITY=${GORK_CITY:-} \
-      bash -c "$hook" || die 4 "pre-spawn hook aborted: $hook"
-  fi
+  # --- pre-spawn hook (§2.1): runs before any side effects; abort -> exit 4 ---
+  run_hook .pre_spawn_hook "$city_dir" || die 4 "pre-spawn hook aborted"
 
   # --- create worktree (or reuse) ---
-  local mirror; mirror=$(ensure_mirror "$repo" "$main")
+  ensure_mirror "$repo" "$main" >/dev/null
   ff_check "$mirror" "$branch"
   if [[ $reuse -eq 1 ]]; then
     [[ -d "$worktree" ]] || die "$EXIT_GENERIC" "no worktree to reuse: $worktree"
@@ -532,21 +664,29 @@ cmd_spawn(){
       || { rm -rf "$worktree" 2>/dev/null; die "$EXIT_GENERIC" "worktree creation failed"; }
   fi
 
+  # --- pre-runtime hook (§2.1): after worktree add, BEFORE compose (so a
+  # hook-generated layer file is included); abort removes the worktree -> exit 4 ---
+  run_hook .pre_runtime_hook "$worktree" \
+    || { worktree_remove "$mirror" force "$worktree"; die 4 "pre-runtime hook aborted"; }
+
   # --- compose prompt (runtime decides file format/location) ---
   _rt_write_prompt "$runtime" "$role" "$roles_dir" "$worktree" "$prompt_path"
 
-  # --- build window: identity env + adapter env + cli env, then runtime argv ---
+  # --- build window: identity env + adapter env + config env, then runtime argv ---
   ensure_session
   local -a nw=(new-window -d -t "$GORK_CITY" -n "$session" -c "$worktree")
   nw+=(-e "AGENT_ROLE=$role" -e "AGENT_SLUG=$slug" -e "AGENT_SESSION=$session" -e "AGENT_CITY=${GORK_CITY:-}")
   local kv
   while IFS= read -r kv; do [[ -n "$kv" ]] && nw+=(-e "$kv"); done < <(_rt_env "$runtime" "$worktree")
-  # Config env, more-specific last so it wins: city .env, then role .env, then cli. (§344)
+  # Env precedence (§2.1, §344): city .env < role .env < runtime extra_env < --env.
   while IFS= read -r kv; do [[ -n "$kv" ]] && nw+=(-e "$kv"); done < <(config_env_lines '.env')
   while IFS= read -r kv; do [[ -n "$kv" ]] && nw+=(-e "$kv"); done < <(config_env_lines ".roles.\"$role\".env")
+  while IFS= read -r kv; do [[ -z "$kv" ]] && continue; nw+=(-e "${kv%%=*}=$(interp "${kv#*=}")"); done < <(rt_env_lines)
   local e; for e in "${cli_envs[@]:-}"; do [[ -n "$e" ]] && nw+=(-e "$e"); done
 
   RT_ARGV=(); _rt_build_argv "$runtime" "$session" "$prompt_path" "$model"
+  # Effective extra_args, ${var}-interpolated, appended to every runtime's argv.
+  local xa; while IFS= read -r xa; do [[ -n "$xa" ]] && RT_ARGV+=("$(interp "$xa")"); done < <(rt_list '.extra_args')
   # Optional cgroup memory cap (§381): wrap the launch in systemd-run if available.
   local memcap; memcap=$(config_get .mem_cap)
   if [[ -n "$memcap" ]] && command -v systemd-run >/dev/null 2>&1; then
@@ -571,6 +711,7 @@ cmd_spawn(){
   paste_inject "$session" "$first_turn"
 
   [[ $switch -eq 1 ]] && _t select-window -t "$session" 2>/dev/null || true
+  rm -f "$EFF_RT_FILE"
   return 0
 }
 
@@ -1039,7 +1180,7 @@ cmd_config_repo(){
   # Best-effort mirror under the target city-dir (SHOULD; skip with --no-mirror).
   if [[ $no_mirror -eq 0 && -n "$path" ]]; then
     local pp; pp=$(expand_tilde "$path")
-    [[ -d "$pp" ]] && { ( GORK_CITY_DIR="$city_dir" ensure_mirror "$name" "$pp" ) >/dev/null 2>&1 || warn "mirror setup failed for $name (continuing)"; }
+    [[ -d "$pp" ]] && { ( GORK_CITY_FILE="$file" ensure_mirror "$name" "$pp" ) >/dev/null 2>&1 || warn "mirror setup failed for $name (continuing)"; }
   fi
   warn "repo '$name' configured in $file"
   return 0
@@ -1154,14 +1295,14 @@ options:
   --first-action TEXT     first user turn to send after spawn
   --roles-dir DIR         override the role-set directory
   --runtime NAME          claude-code | cursor | opencode (default: config)
-  --model NAME            model override for the runtime
+  --model NAME            model override: a bare id, or a <runtime>:<model> tuple
   --input-wait-timeout N  seconds to wait for the runtime input box
   --env KEY=VAL           extra environment for the runtime (repeatable)
   --switch                switch the tmux client to the new window
   --reuse-worktree        reuse an existing <role>_<slug> worktree
   --dry-run               print the spawn plan (incl. prompt layers) and exit 0
 
-exit codes: 0 ok | 2 generic / name collision / model-unknown
+exit codes: 0 ok | 2 generic / name collision / unknown ${var} | 4 hook aborted | 5 worktree drift
 EOF
   ;;
   send) cat <<'EOF'
