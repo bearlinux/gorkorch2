@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Lightweight dependency management for gork-kotlin — no Gradle/Maven.
-# Manages the SnakeYAML jar (in lib/) and the kotlinc distribution (in ~/apps),
+# Manages the runtime jars (in lib/) and the kotlinc distribution (in ~/apps),
 # and `check` reports both against their latest upstream.
+#
+# Jars: SnakeYAML (YAML read/write) + com.networknt:json-schema-validator
+# (draft-07 config validation) and its runtime deps (jackson-{databind,core,
+# annotations}, slf4j-api, com.ethlo.time:itu). The schema input is built as a
+# Jackson tree from the parsed YAML map, so jackson-dataformat-yaml is NOT needed.
 set -euo pipefail
 DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 LIB="$DIR/lib"
@@ -9,8 +14,24 @@ CENTRAL=https://repo1.maven.org/maven2
 KC=${KOTLIN_HOME:-$HOME/apps/kotlinc}
 KOTLIN_VERSION=2.4.0
 
-DEPS_PATHS=("org/yaml/snakeyaml")
-declare -A PIN=( ["org/yaml/snakeyaml"]="2.6" )
+DEPS_PATHS=(
+  "org/yaml/snakeyaml"
+  "com/networknt/json-schema-validator"
+  "com/fasterxml/jackson/core/jackson-databind"
+  "com/fasterxml/jackson/core/jackson-core"
+  "com/fasterxml/jackson/core/jackson-annotations"
+  "org/slf4j/slf4j-api"
+  "com/ethlo/time/itu"
+)
+declare -A PIN=(
+  ["org/yaml/snakeyaml"]="2.6"
+  ["com/networknt/json-schema-validator"]="1.5.8"
+  ["com/fasterxml/jackson/core/jackson-databind"]="2.18.3"
+  ["com/fasterxml/jackson/core/jackson-core"]="2.18.3"
+  ["com/fasterxml/jackson/core/jackson-annotations"]="2.18.3"
+  ["org/slf4j/slf4j-api"]="2.0.17"
+  ["com/ethlo/time/itu"]="1.10.3"
+)
 
 mc_latest() { curl -fsSL "$CENTRAL/$1/maven-metadata.xml" | sed -n 's:.*<release>\(.*\)</release>.*:\1:p' | head -1; }
 

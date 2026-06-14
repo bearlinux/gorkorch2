@@ -1,19 +1,12 @@
 package gork
 
 import java.io.File
-import java.nio.file.Path
 
 fun envStr(k: String): String = System.getenv(k) ?: ""
 
-fun resolveRolesDir(cli: String): String {
-    if (cli.isNotEmpty()) return cli
-    System.getenv("GORK_ROLES_DIR")?.takeIf { it.isNotEmpty() }?.let { return it }
-    val exe = ProcessHandle.current().info().command().orElse("")
-    if (exe.isNotEmpty()) {
-        try { return Path.of(exe).toRealPath().parent.resolve("config/roles").toString() } catch (e: Exception) {}
-    }
-    return "config/roles"
-}
+/** Roles dir: --roles-dir override, else <city-dir>/roles (SPEC §3.1). */
+fun resolveRolesDir(cli: String): String =
+    if (cli.isNotEmpty()) cli else Cfg.cityDir() + "/roles"
 
 private fun parseOutput(args: Array<String>): String {
     var output = "table"
@@ -100,24 +93,61 @@ fun cmdSpawn(args: Array<String>) {
 
     val slug = Naming.normalizeSlug(role, slugIn)
     val session = Naming.sessionName(role, slug)
+
+    // Resolve deployment values (cli > config > default).
     val repo = Cfg.resolve(cliRepo, "", "default_repo")
     if (repo.isEmpty()) throw ExitException(EX_GENERIC, "no repo: pass --repo or set .default_repo")
     val main = Cfg.expandTilde(Cfg.get("repos", repo, "path"))
     if (main.isEmpty()) throw ExitException(EX_GENERIC, "repo path unknown for: $repo")
     val branch = Cfg.resolve(cliBranch, "master", "repos", repo, "default_branch")
+    val forgeUrl = Cfg.get("repos", repo, "forge_url")
     var runtime = Cfg.resolve(cliRuntime, "", "roles", role, "runtime")
     if (runtime.isEmpty()) runtime = Cfg.get("default_runtime")
     if (runtime.isEmpty()) runtime = Cfg.get("fallback_runtime")
+
+    // Model: --model (a bare id, or a <runtime>:<model> tuple that also reselects
+    // the runtime) > role override default_model > runtime default_model. (SPEC §2.1)
+    var modelExplicit = ""
+    if (cliModel.contains(":")) {
+        val mrt = cliModel.substringBefore(":")
+        if (!Adapter.isKnown(mrt)) throw ExitException(EX_GENERIC, "unknown runtime in --model: $mrt")
+        runtime = mrt; modelExplicit = cliModel.substringAfter(":")
+    } else if (cliModel.isNotEmpty()) {
+        modelExplicit = cliModel
+    }
+    if (!Adapter.isKnown(runtime)) throw ExitException(EX_GENERIC, "unknown runtime: $runtime")
     val rt = Adapter.forName(runtime)
-    val modelIn = cliModel.ifEmpty { Cfg.get("roles", role, "model") }
-    val model = if (modelIn.isEmpty()) "" else Cfg.get("models", modelIn).ifEmpty { modelIn }
+
+    val cityDir = Cfg.cityDir()
+    val worktree = "$cityDir/worktrees/$session"
+    val rolesDir = resolveRolesDir(cliRolesDir)
+    val mirror = Git.mirrorPath(repo)
+
+    // Effective runtime = runtime record ⊕ role runtime_overrides; read via SpawnCtx
+    // by the adapters, hooks, and extra_args/extra_env below.
+    val eff = SpawnCtx.effectiveRuntime(runtime, role)
+    var model = modelExplicit
+    if (model.isEmpty()) model = Cfg.scalar(eff["default_model"])
+
     var firstTurn = cliFirst.ifEmpty { Cfg.get("roles", role, "first_turn") }
     if (firstTurn.isEmpty()) firstTurn = "Follow your role prompt."
-    val rolesDir = resolveRolesDir(cliRolesDir)
-    val cityDir = Prompt.envOr("GORK_CITY_DIR", Cfg.expandTilde(Cfg.get("city_dir")))
-    val worktree = "$cityDir/worktrees/$session"
+
     val promptPath = rt.promptPath(worktree)
 
+    // Interpolation context for extra_args / extra_env / hook args (SPEC §2.1).
+    val ctxMap = mapOf(
+        "role" to role, "slug" to slug, "session" to session, "city" to envStr("GORK_CITY"),
+        "city_dir" to cityDir, "repo" to repo, "repo_path" to main, "branch" to branch,
+        "runtime" to runtime, "model" to model, "worktree" to worktree, "mirror" to mirror,
+        "forge_url" to forgeUrl, "first_action" to firstTurn, "roles_dir" to rolesDir,
+    )
+    val sc = SpawnCtx(ctxMap, eff)
+    val ident = mapOf(
+        "AGENT_ROLE" to role, "AGENT_SLUG" to slug,
+        "AGENT_SESSION" to session, "AGENT_CITY" to envStr("GORK_CITY"),
+    )
+
+    // --- collision checks (no session side effects, so --dry-run stays clean) ---
     if (Tmux.windowExists(session)) throw ExitException(EX_GENERIC, "tmux window already exists: $session")
     if (File(worktree).isDirectory && !reuse) throw ExitException(EX_GENERIC, "worktree exists (use --reuse-worktree): $worktree")
 
@@ -131,7 +161,8 @@ fun cmdSpawn(args: Array<String>) {
         println("  model:      ${if (model.isEmpty()) "(default)" else model}")
         println("  first turn: $firstTurn")
         println("  env:        AGENT_ROLE=$role AGENT_SLUG=$slug AGENT_SESSION=$session AGENT_CITY=${envStr("GORK_CITY")}")
-        Cfg.get("pre_spawn_hook").takeIf { it.isNotEmpty() }?.let { println("  pre-spawn:  $it") }
+        Hook.display(sc, "pre_spawn_hook").takeIf { it.isNotEmpty() }?.let { println("  pre-spawn:  $it") }
+        Hook.display(sc, "pre_runtime_hook").takeIf { it.isNotEmpty() }?.let { println("  pre-runtime: $it") }
         Cfg.get("mem_cap").takeIf { it.isNotEmpty() }?.let { println("  mem cap:    $it (systemd-run)") }
         println("  prompt ($promptPath):")
         println("  prompt layers:")
@@ -139,17 +170,11 @@ fun cmdSpawn(args: Array<String>) {
         return
     }
 
-    // §337 pre-spawn hook: runs before any side effects; abort -> exit 4.
-    val hook = Cfg.get("pre_spawn_hook")
-    if (hook.isNotEmpty()) {
-        val pb = ProcessBuilder("bash", "-c", hook).redirectErrorStream(true)
-        pb.environment()["AGENT_ROLE"] = role; pb.environment()["AGENT_SLUG"] = slug
-        pb.environment()["AGENT_SESSION"] = session; pb.environment()["AGENT_CITY"] = envStr("GORK_CITY")
-        val p = pb.start(); p.inputStream.readBytes()
-        if (p.waitFor() != 0) throw ExitException(4, "pre-spawn hook aborted: $hook")
-    }
+    // --- pre-spawn hook (§2.1): runs before any side effects; abort -> exit 4 ---
+    if (Hook.run(sc, "pre_spawn_hook", cityDir, ident) != 0) throw ExitException(4, "pre-spawn hook aborted")
 
-    val mirror = Git.ensureMirror(repo, main)
+    // --- create worktree (or reuse) ---
+    Git.ensureMirror(repo, main)
     Git.ffCheck(mirror, branch)
     if (reuse) {
         if (!File(worktree).isDirectory) throw ExitException(EX_GENERIC, "no worktree to reuse: $worktree")
@@ -157,14 +182,29 @@ fun cmdSpawn(args: Array<String>) {
         try { Git.worktreeAddDetached(mirror, worktree, branch) }
         catch (e: ExitException) { File(worktree).deleteRecursively(); throw e }
     }
+
+    // --- pre-runtime hook (§2.1): after worktree add, BEFORE compose (so a
+    // hook-generated layer file is included); abort removes the worktree -> exit 4 ---
+    if (Hook.run(sc, "pre_runtime_hook", worktree, ident) != 0) {
+        Git.worktreeRemove(mirror, true, worktree); throw ExitException(4, "pre-runtime hook aborted")
+    }
+
+    // --- compose prompt (runtime decides file format/location) ---
     rt.writePrompt(role, rolesDir, worktree, promptPath)
+
+    // --- build window: identity env + adapter env + config env, then runtime argv ---
     Tmux.ensureSession()
     val env = mutableListOf("AGENT_ROLE=$role", "AGENT_SLUG=$slug", "AGENT_SESSION=$session", "AGENT_CITY=${envStr("GORK_CITY")}")
     env.addAll(rt.env())
-    env.addAll(Cfg.envLines("env"))                 // §344 city
-    env.addAll(Cfg.envLines("roles", role, "env"))  // role (more specific)
-    env.addAll(cliEnvs)                             // cli wins (last)
-    var argv = rt.buildArgv(session, promptPath, model)
+    // Env precedence (§2.1, §344): city .env < role .env < runtime extra_env < --env.
+    env.addAll(Cfg.envLines("env"))
+    env.addAll(Cfg.envLines("roles", role, "env"))
+    for ((k, v) in sc.rtEnvLines()) env.add("$k=${sc.interp(v)}")
+    env.addAll(cliEnvs)
+
+    var argv = rt.buildArgv(sc, session, promptPath, model)
+    // Effective extra_args, ${var}-interpolated, appended to every runtime's argv.
+    for (xa in sc.rtList("extra_args")) if (xa.isNotEmpty()) argv = argv + sc.interp(xa)
     val memcap = Cfg.get("mem_cap")                 // §381
     if (memcap.isNotEmpty() && sh(listOf("sh", "-c", "command -v systemd-run")).rc == 0) {
         argv = listOf("systemd-run", "--user", "--scope", "-p", "MemoryMax=$memcap", "--") + argv
@@ -173,7 +213,7 @@ fun cmdSpawn(args: Array<String>) {
     catch (e: ExitException) { Git.worktreeRemove(mirror, false, worktree); throw e }
     if (Cfg.get("reap_placeholder") == "true") Tmux.killWindow("_placeholder")   // §370
     rt.postSpawn(session, worktree)
-    rt.waitInputReady(session)                                                   // §358
+    rt.waitInputReady(sc, session)                                               // §358
     Tmux.pasteInject(session, firstTurn)
     if (switchW) Tmux.t("select-window", "-t", session)
 }
@@ -221,11 +261,12 @@ fun cmdClose(args: Array<String>) {
         win = w
     }
     val role = Naming.parseSession(win).first
-    val persistent = Cfg.get("roles", role, "persistent")
-    val cityDir = Prompt.envOr("GORK_CITY_DIR", Cfg.expandTilde(Cfg.get("city_dir")))
+    val keep = Cfg.get("roles", role, "keep_worktree")
+    val cityDir = Cfg.cityDir()
     val worktree = "$cityDir/worktrees/$win"
     val mirror = Git.mirrorPath(Cfg.get("default_repo"))
-    if (persistent != "true") Git.worktreeRemove(mirror, true, worktree)
+    // Roles default to ephemeral (worktree removed); keep_worktree:true keeps theirs.
+    if (keep != "true") Git.worktreeRemove(mirror, true, worktree)
     Tmux.killWindow(win)
 }
 
@@ -243,7 +284,7 @@ fun cmdKill(args: Array<String>) {
     }
     val repo = Cfg.resolve(cliRepo, "", "default_repo")
     val mirror = Git.mirrorPath(repo)
-    val cityDir = Prompt.envOr("GORK_CITY_DIR", Cfg.expandTilde(Cfg.get("city_dir")))
+    val cityDir = Cfg.cityDir()
     if (allStopped) {
         val out = Tmux.t("list-windows", "-t", Tmux.city(), "-F", "#{window_name}|#{pane_dead}").out
         for (line in out.split("\n")) {
@@ -317,63 +358,3 @@ fun cmdUsage(args: Array<String>) {
 
 private fun pct(s: String, prefix: String): Int? =
     Regex("$prefix[^%]*?(\\d+)%").find(s)?.groupValues?.get(1)?.toIntOrNull()
-
-fun cmdSetup(args: Array<String>) {
-    var i = 0
-    while (i < args.size) { when (args[i]) { "--runtime", "--model" -> if (i + 1 < args.size) i++ }; i++ }
-    var cityDir = Prompt.envOr("GORK_CITY_DIR", Cfg.expandTilde(Cfg.get("city_dir")))
-    if (cityDir.isEmpty()) cityDir = System.getenv("HOME") + "/.local/share/gork"
-    for (d in listOf("mirrors", "worktrees", "roles")) File("$cityDir/$d").mkdirs()
-    // config/ beside the binary wins; else the copy embedded in the binary; else warn.
-    val cfgDir = File(resolveRolesDir("")).parent
-    if (cfgDir != null && File(cfgDir, "city.example.yaml").isFile) {
-        copyIfAbsent("$cfgDir/city.example.yaml", "$cityDir/city.example.yaml")
-        copyIfAbsent("$cfgDir/rig.example.yaml", "$cityDir/rig.example.yaml")
-        copyTreeIfAbsent(File("$cfgDir/roles"), File("$cityDir/roles"))
-    } else if (!deployEmbedded(cityDir)) {
-        System.err.println("gork: no example config to deploy (no config/ beside the binary and none embedded)")
-    }
-    val repo = Cfg.get("default_repo")
-    if (repo.isNotEmpty()) {
-        val main = Cfg.expandTilde(Cfg.get("repos", repo, "path"))
-        if (main.isNotEmpty() && File(main).isDirectory) Git.ensureMirror(repo, main)
-    }
-    System.err.println("gork: setup complete in $cityDir")
-}
-
-// Deploy the example tree embedded in the binary (classpath resources under
-// /config/, enumerated by /config/.manifest). Returns false if none embedded.
-private fun deployEmbedded(cityDir: String): Boolean {
-    val mf = Cfg::class.java.getResourceAsStream("/config/.manifest") ?: return false
-    try {
-        mf.bufferedReader().useLines { lines ->
-            for (line in lines) {
-                val rel = line.trim()
-                if (rel.isEmpty()) continue
-                val dst = File(cityDir, rel)
-                if (dst.exists()) continue
-                val ins = Cfg::class.java.getResourceAsStream("/config/$rel") ?: continue
-                dst.parentFile?.mkdirs()
-                ins.use { java.nio.file.Files.copy(it, dst.toPath()) }
-            }
-        }
-    } catch (e: Exception) {
-        return false
-    }
-    return true
-}
-
-private fun copyIfAbsent(src: String, dst: String) {
-    if (File(dst).exists() || !File(src).exists()) return
-    File(dst).parentFile?.mkdirs()
-    File(src).copyTo(File(dst), overwrite = false)
-}
-
-private fun copyTreeIfAbsent(src: File, dst: File) {
-    if (!src.isDirectory) return
-    for (k in src.listFiles() ?: emptyArray()) {
-        val d = File(dst, k.name)
-        if (k.isDirectory) { d.mkdirs(); copyTreeIfAbsent(k, d) }
-        else if (!d.exists()) { d.parentFile?.mkdirs(); k.copyTo(d) }
-    }
-}

@@ -3,7 +3,7 @@ package gork
 import java.io.File
 
 object Git {
-    fun mirrorPath(repo: String): String = System.getenv("GORK_CITY_DIR") + "/mirrors/" + repo
+    fun mirrorPath(repo: String): String = Cfg.cityDir() + "/mirrors/" + repo
 
     fun ensureMirror(repo: String, main: String): String {
         val m = mirrorPath(repo)

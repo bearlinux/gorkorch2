@@ -24,6 +24,15 @@ cp -rL "$DIR/config/." "$DIR/classes/config/"
 
 if [[ "$mode" == native ]]; then
   CP="$DIR/classes:$STDLIB${JARS:+:$JARS}"
-  "$GV/bin/native-image" --no-fallback -H:IncludeResources='config/.*' -cp "$CP" gork.MainKt -o "$DIR/gork"
+  NI_CFG=""
+  # Reflection/resource hints for the json-schema-validator + jackson stack
+  # (native-image can't see runtime reflection); see native-config/.
+  [[ -d "$DIR/native-config" ]] && NI_CFG="-H:ConfigurationFileDirectories=$DIR/native-config"
+  # shellcheck disable=SC2086
+  # slf4j init happens at build time, so bake the verbosity property in to quiet
+  # its one-time "No SLF4J providers were found" notice (we log nothing).
+  "$GV/bin/native-image" --no-fallback -H:IncludeResources='config/.*' $NI_CFG \
+    --initialize-at-build-time=org.slf4j -Dslf4j.internal.verbosity=ERROR \
+    -cp "$CP" gork.MainKt -o "$DIR/gork"
 fi
 echo "build $mode ok"

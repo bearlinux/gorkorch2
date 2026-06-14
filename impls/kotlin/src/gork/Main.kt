@@ -2,9 +2,12 @@ package gork
 
 import kotlin.system.exitProcess
 
-private const val USAGE = "usage: gork {spawn,send,list,kill,close,usage,watch,whoami,setup} ..."
+private const val USAGE = "usage: gork {spawn,send,list,kill,close,usage,watch,whoami,config} ..."
 
 fun main(args: Array<String>) {
+    // The bundled json-schema-validator pulls in slf4j-api with no backend; quiet
+    // its one-time "No SLF4J providers were found" stderr notice (we log nothing).
+    System.setProperty("slf4j.internal.verbosity", "ERROR")
     try {
         if (args.isEmpty()) { System.err.println(USAGE); exitProcess(EX_GENERIC) }
         val cmd = args[0]
@@ -22,7 +25,7 @@ fun main(args: Array<String>) {
             "usage" -> cmdUsage(rest)
             "watch" -> cmdWatch(rest)
             "whoami" -> cmdWhoami(rest)
-            "setup" -> cmdSetup(rest)
+            "config" -> Config.run(rest)
             else -> { System.err.println("gork: unknown command: $cmd"); exitProcess(EX_GENERIC) }
         }
     } catch (e: ExitException) {
