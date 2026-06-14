@@ -18,6 +18,22 @@
           "required": ["script"]
         }
       ]
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "bin": { "type": "string" },
+        "default_model": { "type": "string" },
+        "extra_args": { "type": "array", "items": { "type": "string" } },
+        "extra_env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
+        "idle_patterns": { "type": "array", "items": { "type": "string" } },
+        "midturn_patterns": { "type": "array", "items": { "type": "string" } },
+        "background_patterns": { "type": "array", "items": { "type": "string" } },
+        "settings": { "type": "string" },
+        "pre_spawn_hook": { "$ref": "#/definitions/hook" },
+        "pre_runtime_hook": { "$ref": "#/definitions/hook" }
+      }
     }
   },
   "properties": {
@@ -29,39 +45,29 @@
     "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
     "models": false,
     "city_dir": false,
+    "pre_spawn_hook": false,
+    "pre_runtime_hook": false,
     "roles": {
       "type": "object",
       "additionalProperties": {
         "type": "object",
         "additionalProperties": true,
         "properties": {
-          "ephemeral": { "type": "boolean" },
-          "persistent": { "type": "boolean" },
+          "keep_worktree": { "type": "boolean" },
           "runtime": { "type": "string" },
           "first_turn": { "type": "string" },
-          "model": { "type": "string" },
           "layers": { "type": "array", "items": { "type": "string" } },
-          "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } }
+          "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
+          "runtime_overrides": { "$ref": "#/definitions/runtime" },
+          "ephemeral": false,
+          "persistent": false,
+          "model": false
         }
       }
     },
     "runtimes": {
       "type": "object",
-      "additionalProperties": {
-        "type": "object",
-        "additionalProperties": true,
-        "properties": {
-          "bin": { "type": "string" },
-          "default_model": { "type": "string" },
-          "extra_args": { "type": "array", "items": { "type": "string" } },
-          "extra_env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
-          "idle_patterns": { "type": "array", "items": { "type": "string" } },
-          "midturn_patterns": { "type": "array", "items": { "type": "string" } },
-          "background_patterns": { "type": "array", "items": { "type": "string" } },
-          "settings": { "type": "string" }
-        },
-        "required": ["bin"]
-      }
+      "additionalProperties": { "$ref": "#/definitions/runtime" }
     },
     "repos": {
       "type": "object",
@@ -76,8 +82,6 @@
         "required": ["path", "default_branch"]
       }
     },
-    "default_repo": { "type": "string" },
-    "pre_spawn_hook": { "$ref": "#/definitions/hook" },
-    "pre_runtime_hook": { "$ref": "#/definitions/hook" }
+    "default_repo": { "type": "string" }
   }
 }
