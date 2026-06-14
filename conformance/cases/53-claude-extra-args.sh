@@ -1,7 +1,7 @@
 # 53-claude-extra-args (§353): config extra_args reach the claude-code argv
 # (e.g. to disable unneeded MCP plugins).
 export GORK_AUTOACCEPT_TIMEOUT=1
-yq -i '.runtimes.claude-code.extra_args = ["--xtra-flag", "xval"]' "$GORK_CONFIG"
+yq -i '.runtimes.claude-code.extra_args = ["--xtra-flag", "xval"]' "$GORK_CITY_FILE"
 
 gork spawn polecat XA-1 >/dev/null 2>&1
 sleep 0.4

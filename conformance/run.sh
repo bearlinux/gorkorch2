@@ -6,6 +6,9 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 IMPL_BIN=${1:-$ROOT/impls/bash/gork}
 CASE_FILTER=${2:-}   # optional space-separated tokens; a case runs if its name contains any
 [[ -x "$IMPL_BIN" ]] || { echo "conformance: impl not executable: $IMPL_BIN" >&2; exit 2; }
+# Absolutize: the harness symlinks IMPL_BIN into a throwaway $bindir, so a
+# relative path would dangle there and silently fall back to a system gork on PATH.
+[[ "$IMPL_BIN" = /* ]] || IMPL_BIN="$(cd -- "$(dirname -- "$IMPL_BIN")" && pwd)/$(basename -- "$IMPL_BIN")"
 export ROOT IMPL_BIN
 
 source "$ROOT/conformance/lib/assert.sh"

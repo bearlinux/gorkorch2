@@ -1,9 +1,0 @@
-# gork rig config — consumer-repo-specific overrides. A rig is scoped to one
-# repo within a city (cardinality: N rigs per city). Merge these under the
-# city's .repos / role / prompt config for that repo.
-repo: myrepo
-path: /abs/path/to/checkout
-default_branch: master
-forge_url: https://git.example.com
-# Repo-specific role or prompt additions can be layered here; the repo prompt
-# layer itself is read from the worktree's AGENTS.md so it versions with the branch.

@@ -4,16 +4,12 @@
 render_test_config(){
   cat <<YAML
 city: ${GORK_CITY}
-city_dir: ${GORK_CITY_DIR}
 default_runtime: claude-code
 fallback_runtime: claude-code
 layers: [user, city, role, repo]
-models:
-  fast: test-fast-model
-  deep: test-deep-model
 roles:
-  polecat: { ephemeral: true,  runtime: claude-code, first_turn: "Follow your role prompt." }
-  mayor:   { ephemeral: false, persistent: true }
+  polecat: { runtime: claude-code, first_turn: "Follow your role prompt." }
+  mayor:   { keep_worktree: true }
 runtimes:
   claude-code:
     bin: gork-stub-runtime
@@ -48,7 +44,11 @@ harness_up(){
   ln -sf "$IMPL_BIN" "$bindir/gork"
   ln -sf "$ROOT/conformance/stub-runtime/gork-stub-runtime" "$bindir/gork-stub-runtime"
   export PATH="$bindir:$PATH"
-  export GORK_CONFIG="$HARNESS_TMP/city.yaml"; render_test_config > "$GORK_CONFIG"
+  # New topology (SPEC §3.1): config is <city-dir>/city.yaml, located via the
+  # resolution chain. GORK_CITY_FILE pins it directly and doubles as the path
+  # cases mutate with `yq -i`. Keep the registry inside the sandbox.
+  export GORK_CITY_FILE="$GORK_CITY_DIR/city.yaml"; render_test_config > "$GORK_CITY_FILE"
+  export GORK_CITIES_FILE="$HARNESS_TMP/cities.yaml"
   export GORK_CURSOR_ROOT="$HARNESS_TMP/cursor"   # keep cursor pre-trust out of real ~/.cursor
 }
 

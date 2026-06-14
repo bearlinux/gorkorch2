@@ -1,6 +1,6 @@
 # 29-prompt-layers (§3.1): per-role layer selection — a role's .layers overrides
 # the global list, including by listing and excluding by omitting.
-yq -i '.roles.polecat.layers = ["role"]' "$GORK_CONFIG"
+yq -i '.roles.polecat.layers = ["role"]' "$GORK_CITY_FILE"
 
 out=$(gork spawn polecat PL-1 --dry-run); rc=$?
 assert_exit 0 "$rc" "dry-run exits 0"

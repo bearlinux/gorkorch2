@@ -1,10 +1,10 @@
 # 26-spawn-env (§344): config env map injected with precedence cli > role > city.
 export GORK_AUTOACCEPT_TIMEOUT=1
 
-yq -i '.env.FROM_CITY = "city"' "$GORK_CONFIG"
-yq -i '.env.OVERRIDE = "city"' "$GORK_CONFIG"
-yq -i '.roles.polecat.env.FROM_ROLE = "role"' "$GORK_CONFIG"
-yq -i '.roles.polecat.env.OVERRIDE = "role"' "$GORK_CONFIG"
+yq -i '.env.FROM_CITY = "city"' "$GORK_CITY_FILE"
+yq -i '.env.OVERRIDE = "city"' "$GORK_CITY_FILE"
+yq -i '.roles.polecat.env.FROM_ROLE = "role"' "$GORK_CITY_FILE"
+yq -i '.roles.polecat.env.OVERRIDE = "role"' "$GORK_CITY_FILE"
 
 gork spawn polecat ENV-1 --env OVERRIDE=cli --env FROM_CLI=cli >/dev/null 2>&1
 sleep 0.4

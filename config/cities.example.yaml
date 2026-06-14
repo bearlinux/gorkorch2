@@ -1,0 +1,10 @@
+# gork city registry — host-level index of cities. Lives at
+# ${XDG_CONFIG_HOME:-~/.config}/gork/cities.yaml (override with GORK_CITIES_FILE).
+# `gork config city <name>` appends the new city-dir here and sets `default` when
+# none is set; `gork config city <name> --no-register` skips this file entirely
+# (a work-dir-only city, selected via GORK_CITY_DIR / GORK_CITY_FILE / CWD
+# discovery). Each listed path is a directory holding a city.yaml.
+cities:
+  - ~/.local/share/gork/mycity
+  - ~/git/c2                       # a city registered in an existing work dir
+default: ~/.local/share/gork/mycity

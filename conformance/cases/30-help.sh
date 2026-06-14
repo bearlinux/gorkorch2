@@ -13,7 +13,7 @@ assert_contains "user -> city -> role -> repo" "$out" "--help states the default
 assert_contains "AGENTS.md" "$out" "--help names the repo layer file (AGENTS.md)"
 assert_contains "versions with the branch" "$out" "--help explains the repo layer versions with the branch"
 assert_contains "exit codes:" "$out" "--help lists the exit-code contract"
-assert_contains "GORK_CONFIG" "$out" "--help documents the config env var"
+assert_contains "GORK_CITY_FILE" "$out" "--help documents the config-resolution env vars"
 
 # help must reach stdout (pipeable), not be buried on stderr
 sout=$(gork --help 2>/dev/null)

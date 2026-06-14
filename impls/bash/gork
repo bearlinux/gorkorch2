@@ -33,8 +33,51 @@ json_escape() { local s=$1; s=${s//\\/\\\\}; s=${s//\"/\\\"}; printf '%s' "$s"; 
 
 # ===== lib/config.sh =====
 # lib/config.sh — yq-backed YAML config. Source-once.
+# The active config is <city-dir>/city.yaml, located by a resolution chain
+# (SPEC §3.1, first hit wins): GORK_CITY_FILE > GORK_CITY_DIR > CWD discovery
+# > <cities-file> default > XDG fallback. The legacy GORK_CONFIG is retired.
 
-config_file(){ printf '%s' "${GORK_CONFIG:-$HOME/.config/gork/city.yaml}"; }
+expand_tilde(){ local p=$1; [[ "$p" == "~"* ]] && p="${HOME}${p#\~}"; printf '%s' "$p"; }
+
+# Host registry of city-dir paths (a list + a default).
+cities_file(){ printf '%s' "${GORK_CITIES_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/gork/cities.yaml}"; }
+
+# XDG fallback city-dir, used when nothing else pins one.
+xdg_city_dir(){ printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/gork"; }
+
+# Walk up from $PWD for the nearest dir holding city.yaml (git-.git-style).
+discover_city_dir(){
+  local d=$PWD
+  while :; do
+    if [[ -f "$d/city.yaml" ]]; then printf '%s' "$d"; return 0; fi
+    if [[ "$d" == "/" || -z "$d" ]]; then return 1; fi
+    d=$(dirname -- "$d")
+  done
+}
+
+# The registry default city-dir (<cities-file> .default), tilde-expanded.
+registry_default_dir(){
+  local cf; cf=$(cities_file); [[ -f "$cf" ]] || return 1
+  require_cmd yq
+  local d; d=$(yq '.default // ""' "$cf" 2>/dev/null); [[ -n "$d" ]] || return 1
+  expand_tilde "$d"
+}
+
+# Resolve the active city-dir (holds city.yaml + worktrees/ + mirrors/).
+resolve_city_dir(){
+  if [[ -n "${GORK_CITY_FILE:-}" ]]; then dirname -- "$GORK_CITY_FILE"; return 0; fi
+  if [[ -n "${GORK_CITY_DIR:-}"  ]]; then printf '%s' "$GORK_CITY_DIR"; return 0; fi
+  local d
+  d=$(discover_city_dir)    && { printf '%s' "$d"; return 0; }
+  d=$(registry_default_dir) && { printf '%s' "$d"; return 0; }
+  xdg_city_dir
+}
+
+# Resolve the active city.yaml path (what config_get/list/env_lines read).
+config_file(){
+  if [[ -n "${GORK_CITY_FILE:-}" ]]; then printf '%s' "$GORK_CITY_FILE"; return 0; fi
+  printf '%s/city.yaml' "$(resolve_city_dir)"
+}
 
 # Scalar by yq path expr, e.g. config_get '.city' ; missing -> empty string.
 config_get(){ require_cmd yq; yq "$1 // \"\"" "$(config_file)" 2>/dev/null; }
@@ -51,8 +94,6 @@ resolve(){
   if [[ -n "$cli" ]]; then printf '%s' "$cli"; return; fi
   local v; v=$(config_get "$path"); printf '%s' "${v:-$def}"
 }
-
-expand_tilde(){ local p=$1; [[ "$p" == "~"* ]] && p="${HOME}${p#\~}"; printf '%s' "$p"; }
 
 # ===== lib/naming.sh =====
 # lib/naming.sh — session naming. role names MUST NOT contain '_'; slug is
@@ -443,7 +484,7 @@ cmd_spawn(){
   [[ -z "$first_turn" ]] && first_turn=$(config_get ".roles.\"$role\".first_turn")
   [[ -z "$first_turn" ]] && first_turn="Follow your role prompt."
   roles_dir=${cli_roles_dir:-$_here/config/roles}
-  city_dir=${GORK_CITY_DIR:-$(expand_tilde "$(config_get .city_dir)")}
+  city_dir=$(resolve_city_dir)
   worktree="$city_dir/worktrees/$session"
 
   _rt_source "$runtime" || die "$EXIT_GENERIC" "unknown runtime: $runtime"
@@ -620,7 +661,7 @@ cmd_kill(){
 
   local repo mirror city_dir
   repo=$(resolve "$cli_repo" .default_repo ""); mirror=$(mirror_path "$repo")
-  city_dir=${GORK_CITY_DIR:-$(expand_tilde "$(config_get .city_dir)")}
+  city_dir=$(resolve_city_dir)
 
   if [[ $all_stopped -eq 1 ]]; then
     local name dead
@@ -668,10 +709,10 @@ cmd_close(){
   fi
 
   local role _slug; read -r role _slug <<<"$(parse_session "$win")"
-  local persistent; persistent=$(config_get ".roles.\"$role\".persistent")
+  local keep; keep=$(config_get ".roles.\"$role\".keep_worktree")
 
   local city_dir worktree repo mirror
-  city_dir=${GORK_CITY_DIR:-$(expand_tilde "$(config_get .city_dir)")}
+  city_dir=$(resolve_city_dir)
   worktree="$city_dir/worktrees/$win"
   repo=$(config_get .default_repo); mirror=$(mirror_path "$repo")
 
@@ -679,8 +720,9 @@ cmd_close(){
   cd "${city_dir:-/}" 2>/dev/null || cd /
 
   # Remove the worktree BEFORE killing the pane (close dies with its own pane on
-  # self-close). Ephemeral roles' worktrees go; persistent roles keep theirs.
-  if [[ "$persistent" != "true" ]]; then
+  # self-close). Roles default to ephemeral (worktree removed); keep_worktree:true
+  # roles keep theirs.
+  if [[ "$keep" != "true" ]]; then
     worktree_remove "$mirror" force "$worktree"
   fi
   kill_window "$win"
@@ -806,15 +848,15 @@ cmd_setup(){
 
   command -v gork >/dev/null 2>&1 || warn "gork is not on PATH"
 
-  local city_dir; city_dir=${GORK_CITY_DIR:-$(expand_tilde "$(config_get .city_dir)")}
+  local city_dir; city_dir=$(resolve_city_dir)
   [[ -n "$city_dir" ]] || city_dir="$HOME/.local/share/gork"
   mkdir -p "$city_dir/mirrors" "$city_dir/worktrees" "$city_dir/roles"
 
   # bash ships as source, so the examples come from config/ beside the script
   # (a symlink to the shared config in-repo); warn if it's missing.
   if [[ -f "$_here/config/city.example.yaml" ]]; then
-    cp -n "$_here/config/city.example.yaml" "$city_dir/city.example.yaml" 2>/dev/null || true
-    cp -n "$_here/config/rig.example.yaml"  "$city_dir/rig.example.yaml"  2>/dev/null || true
+    cp -n "$_here/config/city.example.yaml"   "$city_dir/city.example.yaml"   2>/dev/null || true
+    cp -n "$_here/config/cities.example.yaml" "$city_dir/cities.example.yaml" 2>/dev/null || true
     cp -rn "$_here/config/roles/." "$city_dir/roles/" 2>/dev/null || true
   else
     warn "no example config to deploy (no config/ beside the gork script)"
@@ -826,7 +868,7 @@ cmd_setup(){
     [[ -n "$main" && -d "$main" ]] && ensure_mirror "$repo" "$main" >/dev/null
   fi
 
-  [[ $do_city -eq 1 ]] && warn "city registration into XDG config is optional; edit city.example.yaml and place it at \$GORK_CONFIG"
+  [[ $do_city -eq 1 ]] && warn "city registration is optional; edit city.example.yaml -> city.yaml in a city-dir (selected via GORK_CITY_DIR / cities.yaml)"
   [[ $do_rig  -eq 1 ]] && warn "rig registration is optional; add the repo under .repos in your city config"
 
   printf 'gork: setup complete in %s\n' "$city_dir" >&2
@@ -859,9 +901,12 @@ prompt layers (composed at spawn: plain concatenation, blank-line joined, no tem
     repo   <worktree>/AGENTS.md                 (read from the agent's worktree; versions with the branch)
   absent layer files are skipped silently; gork spawn --dry-run lists each path and whether it resolved.
 
-environment:
-  GORK_CONFIG    config file (default ~/.config/gork/city.yaml)
-  GORK_CITY_DIR  city state dir (worktrees, mirrors, roles)
+environment (active-config resolution, first hit wins):
+  GORK_CITY_FILE    a city.yaml path (highest precedence)
+  GORK_CITY_DIR     a city-dir (holds city.yaml, worktrees/, mirrors/)
+                    else: CWD discovery (nearest city.yaml at/above $PWD)
+  GORK_CITIES_FILE  host registry of city-dirs (default ~/.config/gork/cities.yaml;
+                    its default city is used last, before the ~/.local/share/gork fallback)
 
 exit codes: 0 ok | 1 reserved (crash) | 2 generic/bad-args | 3 precondition-refused | 4 not-found | 5 worktree-drift
 EOF

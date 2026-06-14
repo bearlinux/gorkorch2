@@ -1,7 +1,7 @@
 # 27-spawn-reap (§370): reap_placeholder removes the lazy placeholder once a real
 # agent window exists.
 export GORK_AUTOACCEPT_TIMEOUT=1
-yq -i '.reap_placeholder = true' "$GORK_CONFIG"
+yq -i '.reap_placeholder = true' "$GORK_CITY_FILE"
 
 gork spawn polecat RP-1 >/dev/null 2>&1
 sleep 0.3
