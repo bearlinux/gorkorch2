@@ -45,7 +45,7 @@
     "default_runtime": { "type": "string", "description": "Runtime used when a role/spawn specifies none.", "examples": ["claude-code"] },
     "fallback_runtime": { "type": "string", "description": "Runtime used when the resolved one is unavailable." },
     "layers": { "type": "array", "items": { "type": "string" }, "description": "Ordered prompt-composition layers, cat'd in order; a layer is included by listing it.", "default": ["user", "city", "role", "repo"], "examples": [["user", "city", "role", "repo"]] },
-    "layer_files": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Explicit file paths for prompt layers by name (e.g. user, city, or a custom layer name)." },
+    "layer_files": { "type": "object", "additionalProperties": { "type": "string", "description": "Path to that layer's file." }, "description": "Layer-name -> file-path map: the key is a prompt-layer name (e.g. user, city, or a custom layer listed in .layers), the value is the path to its file. The role and repo layers are NOT set here (role -> <city-dir>/roles/<role>/agents.md; repo -> the worktree's AGENTS.md).", "examples": [{ "user": "~/.config/gork/user.agents.md", "city": "~/.local/share/gork/mycity/city.agents.md" }] },
     "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] }, "description": "City-wide window env (lowest precedence: .env < runtime extra_env < --env)." },
     "models": { "description": "Removed — models are per-runtime now (.runtimes.<rt>.default_model).", "not": {} },
     "city_dir": { "description": "Removed — the city-dir is the directory holding this file; its path is recorded in cities.yaml.", "not": {} },
