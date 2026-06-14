@@ -44,7 +44,7 @@
     "city": { "type": "string", "description": "City name; also names the shared tmux session.", "examples": ["mycity"] },
     "default_runtime": { "type": "string", "description": "Runtime used when a role/spawn specifies none.", "examples": ["claude-code"] },
     "fallback_runtime": { "type": "string", "description": "Runtime used when the resolved one is unavailable." },
-    "layers": { "type": "array", "items": { "type": "string" }, "description": "Ordered prompt-composition layers, cat'd in order; a layer is included by listing it. Default user,city,role,repo.", "examples": [["user", "city", "role", "repo"]] },
+    "layers": { "type": "array", "items": { "type": "string" }, "description": "Ordered prompt-composition layers, cat'd in order; a layer is included by listing it.", "default": ["user", "city", "role", "repo"], "examples": [["user", "city", "role", "repo"]] },
     "layer_files": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Explicit file paths for prompt layers by name (e.g. user, city, or a custom layer name)." },
     "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] }, "description": "City-wide window env (lowest precedence: .env < runtime extra_env < --env)." },
     "models": { "description": "Removed — models are per-runtime now (.runtimes.<rt>.default_model).", "not": {} },
@@ -58,7 +58,7 @@
         "type": "object",
         "additionalProperties": true,
         "properties": {
-          "keep_worktree": { "type": "boolean", "description": "Keep the worktree on close/kill instead of removing it. Default false (ephemeral worker)." },
+          "keep_worktree": { "type": "boolean", "description": "Keep the worktree on close/kill instead of removing it (ephemeral worker when false).", "default": false },
           "runtime": { "type": "string", "description": "Which runtime this role uses (overrides .default_runtime)." },
           "first_turn": { "type": "string", "description": "Default first user turn when spawn omits --first-action." },
           "layers": { "type": "array", "items": { "type": "string" }, "description": "Per-role override of the global .layers (include/exclude).", "examples": [["user", "city", "role"]] },
