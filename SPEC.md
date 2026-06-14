@@ -24,11 +24,12 @@ placeholder the fork supplies from its own config:
 | `<repo-root>` | absolute path of a checked-out repo on this host |
 | `<target-repo>` | the consumer repo an agent works against (its main checkout) |
 | `<city>` | name of the top-level orchestration config; also names the shared tmux session |
-| `<city-dir>` | the city's state directory (config, repo mirrors, agent worktrees) |
-| `<rig>` | a consumer-repo-scoped sub-project within a city |
+| `<city-dir>` | the city's directory: holds its config (`city.yaml`), city/role prompt layers, repo mirrors, and agent worktrees |
+| `<cities-file>` | host registry of `<city-dir>` paths + a default (`${XDG_CONFIG_HOME:-~/.config}/<cli>/cities.yaml`) |
+| `<rig>` | a consumer-repo-scoped sub-project — **1:1 with a repo** (config is the `repos.<name>` record; prompt is the worktree's `AGENTS.md`) |
 | `<host>` | a hostname / apex domain / cluster node |
 | `<forge-url>` | base URL of the git forge (PR API) |
-| `<model>` | an LLM model id / alias (resolved from config, never hardcoded in code) |
+| `<model>` | an LLM model id, resolved per-runtime from config (no alias list, never hardcoded in code); referenced bare or as a `<runtime>:<model>` tuple |
 | `<prefix>` | an issue-tracker project prefix — part of the opaque issue id, never parsed or stripped by `<cli>` |
 | `<branch>` | a git branch / ref name |
 | `<slug>` | a short session identifier (often the full issue id, e.g. `<prefix>-1234`) |
@@ -70,7 +71,7 @@ gorkorch is **phase-1 ergonomics**, not a controller. The design axioms:
 ### 1.1 Example roles
 
 Roles are config-owned: `<cli>` hardcodes no role names. The roles below are
-an example set that `<cli> setup` can install.
+an example set that `<cli> config city` can install.
 
 **polecat** solves one issue end to end.
 **reviewer** spawned to help ensure adherence to requirements, provides a SHIP/REJECT/QUESTION verdict.
@@ -97,7 +98,7 @@ The name must not overlap with standard tooling — for example `agent` would
 duplicate cursor's name.
 
 ```
-<cli> [-h] {spawn,send,list,kill,close,usage,watch,whoami,setup} ...
+<cli> [-h] {spawn,send,list,kill,close,usage,watch,whoami,config} ...
   Spawn + manage LLM agent sessions in git worktrees + tmux.
 ```
 
@@ -119,8 +120,8 @@ positional:
            worktree dir.
 
 options:
-  --repo REPO               Target repo path. Default: resolved from deployment
-                            config, not cwd.
+  --repo REPO               Target repo NAME (key under `.repos`). Default:
+                            `.default_repo`, not cwd.
   --branch BRANCH           Branch/ref the worktree checks out. Default: the
                             repo's default branch from deployment config.
   --first-action TEXT       Prose injected as the session's first instruction.
@@ -135,7 +136,12 @@ options:
                             Runtime to launch. When omitted: the per-role
                             runtime from deployment config, then the configured
                             fallback.
-  --model MODEL             Model override. Resolution precedence: CLI > config.
+  --model MODEL             Model override — a runtime-scoped id, or a
+                            `<runtime>:<model>` tuple (the runtime part selects
+                            and validates the runtime; the id is passed through,
+                            never matched against an alias list). Resolution: CLI
+                            > `.roles.<role>.model` > `.runtimes.<rt>.default_model`
+                            > the runtime's built-in default.
   --input-wait-timeout S    Seconds to wait for the TUI input-ready state before
                             paste-injecting the first turn (claude-code 15s,
                             cursor 45s defaults).
@@ -157,9 +163,46 @@ separate Enter).
 agent can always learn its own name. The variable names never derive from
 `<cli>`, keeping role prompts portable across forks.
 
-**Exit codes:** `0` ok; `2` generic / name collision / model-unknown;
-`3` a protected main checkout has divergent local work; `4` pre-spawn hook
-aborted; `5` worktree-checkout drift.
+**Model resolution.** Models are per-runtime: a runtime may declare
+`.runtimes.<rt>.default_model`; there is no top-level alias map and no known-set
+list. A model reference is a bare id (resolved within the active runtime) or a
+`<runtime>:<model>` tuple (the runtime part is validated against `.runtimes`; the
+id is passed through to the runtime, never validated by `<cli>`). Precedence:
+`--model` > `.roles.<role>.model` > `.runtimes.<rt>.default_model` > the runtime's
+built-in default.
+
+**Runtime launch extras.** `.runtimes.<rt>.extra_args` (a list) is appended to
+the runtime argv as extra flags, before any trailing positional the adapter
+requires; `.runtimes.<rt>.extra_env` (a map) is merged into the window env
+(precedence `.env` < `extra_env` < `--env`; identity env is not overridable).
+Both support `${var}` interpolation.
+
+**Variable interpolation (`${var}`).** Used **only** by `extra_args`,
+`extra_env`, and the structured hook args (below) — never by prompt composition
+(§3.2). `${name}` resolves from the resolved spawn context (lookup: a CLI arg /
+resolved scalar → the selected repo's fields → a top-level config scalar → the
+window env). The documented scalar set is `role`, `slug`, `session`, `city`,
+`city_dir`, `repo`, `repo_path`, `branch`, `runtime`, `model`, `worktree` (the
+planned path), `mirror`, `forge_url`, `first_action`, `roles_dir`; env keys
+(incl. `PATH`) are addressable by name. Literal `$` is `$$`, literal `${` is
+`$${`; an unknown variable aborts the spawn (exit `2`). `extra_env` values
+interpolate acyclically (they do not see other `extra_env` keys).
+
+**Hooks.** Two optional hook points, each a script path (string) or
+`{script, args}` whose args are `${var}`-interpolated:
+- `pre_spawn_hook` — runs after variables resolve and **before** `git worktree
+  add` (cwd `<city-dir>`); a cheap gate. Non-zero exit aborts the spawn (exit
+  `4`) before any side effects.
+- `pre_runtime_hook` — runs **after** worktree add + prompt write and **before**
+  the runtime launches (cwd `<worktree>`); use it to write custom runtime files
+  into the worktree. Non-zero exit removes the worktree and aborts (exit `4`).
+
+`--dry-run` prints each resolved hook (script + interpolated args) and runs
+nothing.
+
+**Exit codes:** `0` ok; `2` generic / name collision / unknown `${var}` in a
+hook or extra-arg/env; `3` a protected main checkout has divergent local work;
+`4` pre-spawn hook aborted; `5` worktree-checkout drift.
 
 ### 2.2 `<cli> send <session> <text>`
 
@@ -250,41 +293,103 @@ on the first underscore. A fallback for when the identity env was scrubbed.
 
 **Exit codes:** `0` ok; `2` generic; `4` not inside a managed agent window.
 
-### 2.9 `<cli> setup [--runtime r] [--model m] [--city] [--rig] [...]`
+### 2.9 `<cli> config {city,repo,runtime}`
 
-SHOULD check that `<cli>` is on PATH.
-SHOULD deploy example/override configs into `<city-dir>` (creating the dir if
-needed).
-SHOULD offer to register the city into XDG config (optional).
-SHOULD offer to register the rig into the city config (optional).
-SHOULD set up example agent prompts if requested.
-SHOULD set up the repo mirror under `<city-dir>`, referencing the main
-checkout, for agent worktrees to branch off of.
+Write/merge config. The **sub-noun is the config layer**, the positional `<name>`
+is the instance, and each sub-noun's flags are exactly that layer's attributes —
+no flag spans two nouns. This replaces the old `setup` verb; first-run bootstrap
+folds into `config city`. Every form is **create-or-merge**: only named keys are
+set, all other keys preserved, idempotent; an existing file is backed up to
+`<file>.bak` and the merged result is validated against the embedded schema
+before writing (schema-invalid → exit `2`). `--dry-run` prints the merged result
+and writes nothing. Deletion and fine edits are left to hand-editing the
+(commented) file.
+
+```
+<cli> config city <name> [--city-dir DIR] [--default-runtime NAME]
+                         [--no-examples] [--no-register] [--force] [--dry-run]
+   <name>           -> .city ; create/locate the city-dir, deploy examples,
+                       register the dir path in <cities-file> (default-if-unset)
+   --no-register    -> write only inside <city-dir>; touch no shared/user-level
+                       file (drive selection via GORK_CITY_DIR / CWD discovery)
+
+<cli> config repo <name> --path PATH [--branch NAME] [--forge-url URL] [--default]
+                         [--no-mirror] [--city NAME | --city-dir DIR] [--dry-run]
+   <name>,--path    -> .repos.<name>.{path, default_branch}  (branch: checkout HEAD, else master)
+   --default        -> .default_repo = <name>  (else set only if unset)
+
+<cli> config runtime <name> [--bin PATH] [--default-model ID] [--extra-arg ARG]
+                            [--extra-env K=V] [--city NAME | --city-dir DIR] [--dry-run]
+   <name>           -> .runtimes.<name> ; --bin defaults to <name> (set only if the binary differs)
+   --extra-arg/env  -> append/set .runtimes.<name>.{extra_args[], extra_env{}}  (repeatable)
+```
+
+**Target city.** `config city <name>` targets the city it names (find-or-create).
+`config repo` / `config runtime` operate *inside* a city, resolved like `spawn`
+(`GORK_CITY_FILE` > `GORK_CITY_DIR` > CWD discovery > `<cities-file>` default >
+XDG fallback) and overridable with `--city` / `--city-dir`; the chosen city, and
+how it was chosen, is echoed on every write.
+
+- MUST keep each sub-noun's flags scoped to that layer's attributes; `--city` /
+  `--city-dir` is a context selector, never a layer attribute.
+- MUST register a city by appending its `<city-dir>` path to `<cities-file>`
+  (idempotent), setting the registry `default` when none is set — UNLESS
+  `--no-register`, which writes only inside the `<city-dir>` and touches no
+  shared/user-level file (a work-dir-only deployment driven by `GORK_CITY_DIR` /
+  `GORK_CITY_FILE` / CWD discovery).
+- MUST refuse (exit `3`) when 2+ cities are registered and none is pinned by env
+  / CWD / `--city` — a non-default target city is always an explicit choice.
+- MUST require `--path` for a new repo (else exit `3`); `--bin` defaults to the
+  runtime `<name>`. MUST refuse (exit `3`) to overwrite an already-set `.city`
+  without `--force`.
+- MUST set `.default_repo` (and the registry `default`) only when unset, unless
+  the corresponding flag is given.
+- SHOULD set up the repo mirror under `<city-dir>` on `config repo` (skip with
+  `--no-mirror`).
+
+**Exit codes:** `0` ok; `2` generic / bad args / schema-invalid; `3` refused
+(ambiguous target city, clobber `.city` without `--force`, or a new repo missing
+its required `--path`).
 
 
 ---
 
 ## 3. Prompt composition ("city" + "rig")
 
-### 3.1 City / rig mapping
+### 3.1 Config topology & city / rig mapping
 
-**city** and **rig** come from the Gas City vocabulary
-**City** is the top-level orchestration config.
-**Rig** is a scoped per-repo sub-project.
-gorkorch has no first-class multi-host rig today, but
-the **prompt-composition layering is exactly this split**:
+**city** and **rig** come from the Gas City vocabulary. **City** is the
+top-level orchestration config; **rig ≡ repo** (1:1) — a consumer-repo-scoped
+slice of the city.
+
+**Where config lives.**
+- `<city-dir>/city.yaml` holds all config except prompts (`city`, `roles`,
+  `runtimes`, `repos`, `layers`, defaults). This is the file `<cli>` reads.
+- `<cities-file>` is the host registry: a list of `<city-dir>` paths + a default.
+- Prompts live in `<city-dir>` subdirs — city layer `<city-dir>/city.agents.md`,
+  role layer `<city-dir>/roles/<role>/agents.md`; the user layer is host-global
+  and the rig/repo layer is the worktree's `AGENTS.md` (§3.2).
+- There is **no** separate live rig file: a rig's config is its `repos.<name>`
+  record (`path`, `default_branch`, `forge_url`, optional overrides) — no key is
+  declared in two places.
+
+**Active-config resolution** (first hit wins): `GORK_CITY_FILE` (a direct
+`city.yaml`) > `GORK_CITY_DIR` (its dir) > CWD discovery (nearest `city.yaml` at
+or above `$PWD`, git-`.git`-style) > `<cities-file>` default > the XDG fallback
+city-dir. Every hard-coded path has an env/config override and all defaults are
+XDG-aware; the legacy `GORK_CONFIG` is retired.
+
+**Prompt-composition layering** (the city/rig split applied to prompts):
 
 - **City layer = fleet-owned, shared across every consumer repo.**
-  Contains configuration for
-  - what agent roles exist
-  - is a given agent ephemeral
-  - what prompts should always be used for a role.
-  - for non-ephemeral agents should they be spawned at startup
-  - what persistent named agents should exist.
-  - prompt composition order and selection: example user agents.md, city agents.md, role agents.md, repo agents.md
+  Configures what agent roles exist, whether a role is ephemeral, what prompts a
+  role always uses, whether non-ephemeral agents spawn at startup, what
+  persistent named agents exist, and the prompt composition order/selection
+  (example: user agents.md, city agents.md, role agents.md, repo agents.md).
 
-- **Rig layer = consumer-repo-specific.**
-  repo specific config: its paths, forge, workflows/formulas, roles, specific prompt additions.
+- **Rig/repo layer = consumer-repo-specific.**
+  The worktree's `AGENTS.md` (prompt, versioned with the branch) plus the repo's
+  `repos.<name>` config record (paths, forge, optional role/prompt additions).
 
 
 ### 3.2 Composition algorithm
@@ -292,7 +397,9 @@ the **prompt-composition layering is exactly this split**:
 The system prompt is a dumb concatenation — `cat`-equivalent. No templating
 or variable interpolation, ever: anything dynamic reaches the agent via the
 identity env (§2.1), and a fork wanting dynamic prompts generates layer
-files before spawn rather than teaching `<cli>` a template language.
+files before spawn rather than teaching `<cli>` a template language. (The bounded
+`${var}` facility for `extra_args` / `extra_env` / `pre_spawn_hook` args in §2.1
+is a separate surface — it never reads or writes prompt files.)
 
 - The ordered layer list lives in city config; the spec fixes only the
   default order: user → city → role → rig/repo (general to specific, most
@@ -327,20 +434,20 @@ composed result.
 ## 4. MUST/SHOULD inventory
 
 - MUST treat all orchestration-layer deployment identity as configuration, never code
-- MUST have a defined schema for config (city and rig); config keys mentioned in this spec are illustrative examples
+- MUST ship a defined schema for each config file (`city.yaml`, `cities.yaml`) — a draft-07 JSON Schema embedded in every impl — and validate the merged config before `<cli> config` writes it; config keys mentioned in this spec are illustrative beyond the schema
 - MUST spawn each agent as one git worktree + one tmux window + one runtime session in a single `<cli> spawn <role> <slug>`.
 - MUST normalize the slug once, stripping a redundant leading `<role>_` so `polecat_polecat_*` worktrees never form.
 - MUST name sessions `<role>_<slug>` uniformly (tmux window, worktree dir, `<session>` args); role names MUST NOT contain `_`, the slug is unrestricted — the name parses unambiguously on the first underscore.
 - MUST inject spec-fixed identity env (`AGENT_ROLE`, `AGENT_SLUG`, `AGENT_SESSION`, `AGENT_CITY`) into every agent window; the variable names never derive from `<cli>`.
 - SHOULD provide `<cli> whoami` resolving identity via `$TMUX_PANE`, as a fallback when the identity env is scrubbed.
 - MUST refuse to spawn (exit 2) when the worktree dir exists without `--reuse-worktree`, or when a tmux window of that name exists.
-- SHOULD support pre-spawn hook
+- SHOULD support two hook points — `pre_spawn_hook` (before `git worktree add`, cwd `<city-dir>`, a cheap gate) and `pre_runtime_hook` (after worktree add + prompt write, before the runtime launches, cwd `<worktree>`, for writing custom runtime files) — each a script path or `{script, args}` with `${var}`-interpolated args; non-zero exit aborts (exit 4), and a `pre_runtime_hook` abort removes the worktree
 - MUST compose the system prompt and write it before handing a path to the runtime adapter.
 - MUST compose by plain concatenation of the configured layer files (default order user → city → role → rig/repo), blank-line joined, no templating or interpolation.
 - MUST resolve the role layer to the fixed filename `roles/<role>/agents.md`; other files in the role dir are never auto-included.
 - MUST skip absent layer files silently; `--dry-run` lists each layer path and whether it resolved.
 - SHOULD read the rig/repo layer from the worktree content (it versions with the branch), never from the main checkout.
-- MUST resolve the spawn model by precedence cli > config
+- MUST resolve the spawn model per-runtime: precedence `--model` > `.roles.<role>.model` > `.runtimes.<rt>.default_model` > the runtime's built-in default; a `<runtime>:<model>` tuple selects/validates the runtime and the id is passed through (no top-level alias map, no known-set list, no model-unknown error)
 - MUST allow env cli and config overrides, config overrides should follow a precedence order preferring more specific over less
 - SHOULD best-effort remove a partially-created worktree when spawn aborts after worktree-add
 - MUST support `--dry-run` that prints the full plan (example: worktree add, tmux, env,runtime,  model, first turn, prompt composition) and touches nothing
@@ -361,7 +468,7 @@ composed result.
 - SHOULD include example prompts/first turn that instruct roles to `<cli> close` as the last act
 - SHOULD add the worktree with `git worktree add --detach <resolved-sha>`, never retargeting the shared main HEAD; resolve the ref then verify the worktree HEAD matches, raising on drift.
 - SHOULD default the worktree to detached HEAD at the integration tip;
-- MUST add agent worktrees against the city-dir mirror, never against the main checkout, so direct edits in the main checkout keep working exactly as before `<cli>` setup.
+- MUST add agent worktrees against the city-dir mirror, never against the main checkout, so direct edits in the main checkout keep working exactly as before `<cli> config city`.
 - SHOULD keep mirrors and agent worktrees under `<city-dir>` (example: `<city-dir>/mirrors/<repo>`, `<city-dir>/worktrees/<role>_<slug>`), with the mirror referencing the main checkout.
 - SHOULD FF-check mirror before worktree create
 - SHOULD protect the main checkout from agent git-writes
@@ -381,3 +488,10 @@ composed result.
 - SHOULD expose `-h`/`--help` as a success facility — written to stdout with exit `0`, at both the top level and per command (`<cli> <command> -h`). Top-level help documents the prompt-layer model (default order, per-role override, and that the rig/repo layer is the worktree's `AGENTS.md`). Bad arguments and unknown commands stay on stderr with exit `2`; explicit help is never an error.
 - SHOULD support memory cap if available via cgroup to be enabled/configured
 - SHOULD avoid frontmatter in prompts, only put models/settings in config files.
+- MUST resolve the active config by precedence `GORK_CITY_FILE` > `GORK_CITY_DIR` > CWD discovery (nearest `city.yaml` at/above `$PWD`) > `<cities-file>` default > XDG fallback; the legacy `GORK_CONFIG` is retired and every hard-coded path has an env/config override (XDG-aware defaults).
+- MUST keep all config except prompts in `<city-dir>/city.yaml`, registered by path in `<cities-file>`; rig ≡ repo (one home `.repos.<name>`, no key declared twice).
+- MUST expose config writes as `<cli> config {city,repo,runtime}` — the sub-noun is the config layer, the positional `<name>` the instance, each sub-noun's flags scoped to that layer (no flag spans two nouns); create-or-merge (only named keys set, others preserved, idempotent), `.bak` before editing, schema-validated before writing; `--dry-run` prints the merged result and writes nothing. `config city` registers the city-dir path in `<cities-file>` (default-if-unset) and folds in first-run bootstrap (replacing the old `setup` verb).
+- MUST resolve the target city for `config repo` / `config runtime` like `spawn` (overridable with `--city` / `--city-dir`, echoed on write) and refuse (exit 3) when 2+ cities are registered and none is pinned by env / CWD / flag; MUST require `--path` for a new repo (a new runtime's `--bin` defaults to its `<name>`), and refuse (exit 3) to overwrite an already-set `.city` without `--force`.
+- SHOULD support `config city --no-register` to skip the `<cities-file>` write entirely, so a deployment can operate purely from a work-dir city (selected via `GORK_CITY_DIR` / `GORK_CITY_FILE` / CWD discovery) without any shared/user-level config write.
+- SHOULD support per-runtime `extra_args` (appended to argv before any trailing positional) and `extra_env` (merged `.env` < `extra_env` < `--env`).
+- MUST scope `${var}` interpolation to `extra_args`, `extra_env`, and the `pre_spawn_hook` / `pre_runtime_hook` args only — never prompt files; `${name}` resolves from the spawn context, `$$`/`$${` escape, an unknown var aborts the spawn (exit 2), and `extra_env` interpolation is acyclic.
