@@ -69,6 +69,7 @@
     "city_dir": { "description": "Removed — the city-dir is the directory holding this file; its path is recorded in cities.yaml.", "not": {} },
     "pre_spawn_hook": { "description": "Moved — hooks now live under .runtimes.<rt>.pre_spawn_hook.", "not": {} },
     "pre_runtime_hook": { "description": "Moved — hooks now live under .runtimes.<rt>.pre_runtime_hook.", "not": {} },
+    "roles_dir": { "type": "string", "description": "Directory holding role prompt subdirs; the role layer resolves to <roles_dir>/<role>/agents.md. Default <city-dir>/roles; overridable per-spawn by --roles-dir.", "examples": ["~/.local/share/gork/mycity/roles"] },
     "roles": {
       "type": "object",
       "description": "Role definitions keyed by role name. A role's prompt is roles/<role>/agents.md (a filesystem act); this map carries its config.",
