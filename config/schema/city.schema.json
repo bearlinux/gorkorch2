@@ -2,86 +2,93 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://gorkorch/city.schema.json",
   "title": "gork city config",
+  "description": "Fleet/city configuration — all of a city's config except prompts. Lives at <city-dir>/city.yaml; resolved via GORK_CITY_FILE > GORK_CITY_DIR > CWD discovery > cities.yaml default > XDG fallback.",
   "type": "object",
   "additionalProperties": true,
   "definitions": {
     "hook": {
+      "description": "A hook: a bare script path (string) or {script, args}. args are ${var}-interpolated from the spawn context at run time.",
       "oneOf": [
-        { "type": "string" },
+        { "type": "string", "description": "Script path, run with no extra args." },
         {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "script": { "type": "string" },
-            "args": { "type": "array", "items": { "type": "string" } }
+            "script": { "type": "string", "description": "Path to the hook script." },
+            "args": { "type": "array", "items": { "type": "string" }, "description": "Argv passed to the script; each entry is ${var}-interpolated." }
           },
           "required": ["script"]
         }
-      ]
+      ],
+      "examples": ["/opt/gork/gate.sh", { "script": "/opt/gork/prep.sh", "args": ["--worktree", "${worktree}", "--role", "${role}"] }]
     },
     "runtime": {
+      "description": "A runtime adapter's attributes. Used both by .runtimes.<name> and (as overrides) by .roles.<role>.runtime_overrides.",
       "type": "object",
       "additionalProperties": true,
       "properties": {
-        "bin": { "type": "string" },
-        "default_model": { "type": "string" },
-        "extra_args": { "type": "array", "items": { "type": "string" } },
-        "extra_env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
-        "idle_patterns": { "type": "array", "items": { "type": "string" } },
-        "midturn_patterns": { "type": "array", "items": { "type": "string" } },
-        "background_patterns": { "type": "array", "items": { "type": "string" } },
-        "settings": { "type": "string" },
-        "pre_spawn_hook": { "$ref": "#/definitions/hook" },
-        "pre_runtime_hook": { "$ref": "#/definitions/hook" }
+        "bin": { "type": "string", "description": "Launch binary; defaults to the runtime name when omitted.", "examples": ["claude", "cursor-agent"] },
+        "default_model": { "type": "string", "description": "Model id used when spawn specifies none. Passed through to the runtime, never validated by gork.", "examples": ["claude-opus-4-8"] },
+        "extra_args": { "type": "array", "items": { "type": "string" }, "description": "Extra flags appended to the launch argv before any trailing positional. Each is ${var}-interpolated; a role override replaces this list.", "examples": [["--disallowedTools", "AskUserQuestion"]] },
+        "extra_env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] }, "description": "Extra window env, merged .env < extra_env < --env. Values are ${var}-interpolated (acyclic); a role override shallow-merges.", "examples": [{ "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION": "false" }] },
+        "idle_patterns": { "type": "array", "items": { "type": "string" }, "description": "Pane substrings that mark the runtime idle / waiting for input." },
+        "midturn_patterns": { "type": "array", "items": { "type": "string" }, "description": "Pane substrings that mark the runtime mid-turn (busy)." },
+        "background_patterns": { "type": "array", "items": { "type": "string" }, "description": "Pane substrings indicating background work even when the prompt looks idle." },
+        "settings": { "type": "string", "description": "Path to a runtime settings file (e.g. claude --settings)." },
+        "pre_spawn_hook": { "$ref": "#/definitions/hook", "description": "Runs before `git worktree add` (cwd <city-dir>): a cheap gate. Non-zero exit aborts the spawn (exit 4)." },
+        "pre_runtime_hook": { "$ref": "#/definitions/hook", "description": "Runs after worktree add + prompt write, before the runtime launches (cwd <worktree>): write custom runtime files. Non-zero exit removes the worktree and aborts (exit 4)." }
       }
     }
   },
   "properties": {
-    "city": { "type": "string" },
-    "default_runtime": { "type": "string" },
-    "fallback_runtime": { "type": "string" },
-    "layers": { "type": "array", "items": { "type": "string" } },
-    "layer_files": { "type": "object", "additionalProperties": { "type": "string" } },
-    "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
-    "models": false,
-    "city_dir": false,
-    "pre_spawn_hook": false,
-    "pre_runtime_hook": false,
+    "city": { "type": "string", "description": "City name; also names the shared tmux session.", "examples": ["mycity"] },
+    "default_runtime": { "type": "string", "description": "Runtime used when a role/spawn specifies none.", "examples": ["claude-code"] },
+    "fallback_runtime": { "type": "string", "description": "Runtime used when the resolved one is unavailable." },
+    "layers": { "type": "array", "items": { "type": "string" }, "description": "Ordered prompt-composition layers, cat'd in order; a layer is included by listing it. Default user,city,role,repo.", "examples": [["user", "city", "role", "repo"]] },
+    "layer_files": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Explicit file paths for prompt layers by name (e.g. user, city, or a custom layer name)." },
+    "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] }, "description": "City-wide window env (lowest precedence: .env < runtime extra_env < --env)." },
+    "models": { "description": "Removed — models are per-runtime now (.runtimes.<rt>.default_model).", "not": {} },
+    "city_dir": { "description": "Removed — the city-dir is the directory holding this file; its path is recorded in cities.yaml.", "not": {} },
+    "pre_spawn_hook": { "description": "Moved — hooks now live under .runtimes.<rt>.pre_spawn_hook.", "not": {} },
+    "pre_runtime_hook": { "description": "Moved — hooks now live under .runtimes.<rt>.pre_runtime_hook.", "not": {} },
     "roles": {
       "type": "object",
+      "description": "Role definitions keyed by role name. A role's prompt is roles/<role>/agents.md (a filesystem act); this map carries its config.",
       "additionalProperties": {
         "type": "object",
         "additionalProperties": true,
         "properties": {
-          "keep_worktree": { "type": "boolean" },
-          "runtime": { "type": "string" },
-          "first_turn": { "type": "string" },
-          "layers": { "type": "array", "items": { "type": "string" } },
-          "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
-          "runtime_overrides": { "$ref": "#/definitions/runtime" },
-          "ephemeral": false,
-          "persistent": false,
-          "model": false
+          "keep_worktree": { "type": "boolean", "description": "Keep the worktree on close/kill instead of removing it. Default false (ephemeral worker)." },
+          "runtime": { "type": "string", "description": "Which runtime this role uses (overrides .default_runtime)." },
+          "first_turn": { "type": "string", "description": "Default first user turn when spawn omits --first-action." },
+          "layers": { "type": "array", "items": { "type": "string" }, "description": "Per-role override of the global .layers (include/exclude).", "examples": [["user", "city", "role"]] },
+          "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] }, "description": "Per-role window env." },
+          "runtime_overrides": { "$ref": "#/definitions/runtime", "description": "Override any runtime attribute for this role: scalars/lists replace, maps (extra_env) shallow-merge.", "examples": [{ "default_model": "claude-opus-4-8", "pre_runtime_hook": "/opt/gork/architect-prep.sh" }] },
+          "ephemeral": { "description": "Renamed — use keep_worktree (keep_worktree:false is the old ephemeral:true).", "not": {} },
+          "persistent": { "description": "Renamed — use keep_worktree:true.", "not": {} },
+          "model": { "description": "Subsumed — use runtime_overrides.default_model.", "not": {} }
         }
       }
     },
     "runtimes": {
       "type": "object",
+      "description": "Runtime adapters keyed by name (e.g. claude-code, cursor, opencode).",
       "additionalProperties": { "$ref": "#/definitions/runtime" }
     },
     "repos": {
       "type": "object",
+      "description": "Consumer repos (rigs) the city knows about, keyed by name.",
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "path": { "type": "string" },
-          "default_branch": { "type": "string" },
-          "forge_url": { "type": "string" }
+          "path": { "type": "string", "description": "Absolute path to the repo's main checkout.", "examples": ["/home/me/git/myrepo"] },
+          "default_branch": { "type": "string", "description": "Branch that agent worktrees branch from.", "examples": ["master"] },
+          "forge_url": { "type": "string", "description": "Base URL of the git forge (PR API).", "examples": ["https://git.example.com"] }
         },
         "required": ["path", "default_branch"]
       }
     },
-    "default_repo": { "type": "string" }
+    "default_repo": { "type": "string", "description": "Repo used when spawn/config omits one (a key under .repos)." }
   }
 }
