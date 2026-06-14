@@ -830,30 +830,21 @@ cmd_whoami(){
   fi
 }
 
-# ===== commands/setup.sh =====
-# commands/setup.sh — provision a city: deploy example configs/roles, set up the
-# repo mirror, optionally register city/rig. Idempotent. (SPEC §2.9)
+# ===== commands/config.sh =====
+# commands/config.sh — write/merge config (SPEC §2.9). The sub-noun is the
+# config layer (city|repo|runtime), the positional <name> is the instance, and
+# each sub-noun's flags are exactly that layer's attributes. Every write is
+# create-or-merge (never-delete, idempotent), validated against the embedded
+# schema, .bak'd, and skippable with --dry-run. Replaces the old `setup`.
 
-cmd_setup(){
-  local do_city=0 do_rig=0 runtime="" model=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --city) do_city=1; shift;;
-      --rig) do_rig=1; shift;;
-      --runtime) runtime=$2; shift 2;;
-      --model) model=$2; shift 2;;
-      *) shift;;
-    esac
-  done
+schema_file(){ printf '%s/config/schema/%s' "$_here" "$1"; }   # beside the script (symlinked config/)
 
-  command -v gork >/dev/null 2>&1 || warn "gork is not on PATH"
+# Absolutize a path (tilde-expand, then anchor a relative path at $PWD).
+abspath(){ local p; p=$(expand_tilde "$1"); case "$p" in /*) printf '%s' "$p";; *) printf '%s/%s' "$PWD" "$p";; esac; }
 
-  local city_dir; city_dir=$(resolve_city_dir)
-  [[ -n "$city_dir" ]] || city_dir="$HOME/.local/share/gork"
-  mkdir -p "$city_dir/mirrors" "$city_dir/worktrees" "$city_dir/roles"
-
-  # bash ships as source, so the examples come from config/ beside the script
-  # (a symlink to the shared config in-repo); warn if it's missing.
+# Deploy the bundled example configs + role set into a city-dir (idempotent).
+deploy_examples(){
+  local city_dir=$1
   if [[ -f "$_here/config/city.example.yaml" ]]; then
     cp -n "$_here/config/city.example.yaml"   "$city_dir/city.example.yaml"   2>/dev/null || true
     cp -n "$_here/config/cities.example.yaml" "$city_dir/cities.example.yaml" 2>/dev/null || true
@@ -861,24 +852,261 @@ cmd_setup(){
   else
     warn "no example config to deploy (no config/ beside the gork script)"
   fi
+}
 
-  local repo main; repo=$(config_get .default_repo)
-  if [[ -n "$repo" ]]; then
-    main=$(expand_tilde "$(config_get ".repos.\"$repo\".path")")
-    [[ -n "$main" && -d "$main" ]] && ensure_mirror "$repo" "$main" >/dev/null
+# Validate a YAML config file against schema (basename). Gated: when python3 +
+# jsonschema is unavailable, WARN and skip (return 0). Invalid -> return 1.
+validate_config(){
+  local file=$1 schema; schema=$(schema_file "$2")
+  [[ -f "$schema" ]] || { warn "schema not found; skipping schema validation"; return 0; }
+  command -v python3 >/dev/null 2>&1 || { warn "python3 not found; skipping schema validation"; return 0; }
+  local rc=0
+  python3 - "$file" "$schema" <<'PY' || rc=$?
+import sys, json, subprocess
+f, s = sys.argv[1], sys.argv[2]
+try:
+    import jsonschema
+except Exception:
+    sys.exit(99)                       # no validator available
+try:
+    doc = json.loads(subprocess.check_output(["yq", "-o=json", ".", f]))
+except Exception as e:
+    sys.stderr.write("config: cannot parse %s: %s\n" % (f, e)); sys.exit(1)
+schema = json.load(open(s))
+from jsonschema import Draft7Validator
+errs = sorted(Draft7Validator(schema).iter_errors(doc), key=lambda e: list(e.path))
+if errs:
+    for e in errs[:5]:
+        loc = "/".join(map(str, e.path)) or "(root)"
+        sys.stderr.write("config: schema: %s: %s\n" % (loc, e.message))
+    sys.exit(1)
+PY
+  if [[ $rc -eq 99 ]]; then warn "python jsonschema not installed; skipping schema validation"; return 0; fi
+  return $rc
+}
+
+# Create-or-merge: apply yq expr to a temp seeded from the existing file (or a
+# seed file, or {}), validate, then .bak + atomic write. dry=1 prints instead.
+commit_config(){
+  local target=$1 expr=$2 schema=$3 dry=$4 seed=${5:-}
+  require_cmd yq
+  local tmp; tmp=$(mktemp)
+  if   [[ -f "$target" ]];          then cp "$target" "$tmp"
+  elif [[ -n "$seed" && -f "$seed" ]]; then cp "$seed" "$tmp"
+  else printf '{}\n' > "$tmp"; fi
+  yq -i "$expr" "$tmp" 2>/dev/null || { rm -f "$tmp"; die "$EXIT_GENERIC" "config: failed to apply merge"; }
+  validate_config "$tmp" "$schema" || { rm -f "$tmp"; die "$EXIT_GENERIC" "config: merged config is schema-invalid (not written)"; }
+  if [[ "$dry" -eq 1 ]]; then printf '# merged %s (--dry-run, not written):\n' "$target"; cat "$tmp"; rm -f "$tmp"; return 0; fi
+  mkdir -p "$(dirname -- "$target")"
+  [[ -f "$target" ]] && cp "$target" "$target.bak"
+  mv "$tmp" "$target"
+  return 0
+}
+
+# Append a city-dir to <cities-file> .cities (idempotent), set .default if unset.
+registry_add(){
+  local dir=$1 dry=$2
+  export GK_RDIR="$dir"
+  local expr='(.cities = ((.cities // []) + [strenv(GK_RDIR)] | unique)) | (.default = (.default // strenv(GK_RDIR)))'
+  commit_config "$(cities_file)" "$expr" cities.schema.json "$dry"
+}
+
+# Count registered cities (0 if no registry).
+registered_count(){
+  local cf; cf=$(cities_file); [[ -f "$cf" ]] || { printf 0; return 0; }
+  yq '(.cities // []) | length' "$cf" 2>/dev/null || printf 0
+}
+
+# Map a city name to its registered city-dir by matching .city in each city.yaml.
+city_dir_by_name(){
+  local name=$1 cf; cf=$(cities_file)
+  [[ -f "$cf" ]] || die "$EXIT_REFUSED" "no city registry; cannot resolve --city $name"
+  local d dd c match=""
+  while IFS= read -r d; do
+    [[ -z "$d" ]] && continue
+    dd=$(expand_tilde "$d"); c=$(yq '.city // ""' "$dd/city.yaml" 2>/dev/null)
+    [[ "$c" == "$name" ]] && match="$dd"
+  done < <(yq '.cities[]' "$cf" 2>/dev/null)
+  [[ -n "$match" ]] || die "$EXIT_REFUSED" "no registered city named: $name"
+  printf '%s' "$match"
+}
+
+# Resolve the target city for `config repo`/`config runtime` into TARGET_DIR /
+# TARGET_FILE. Refuses (exit 3) when 2+ cities are registered and none is pinned
+# by --city/--city-dir, env, or CWD discovery — a non-default write is explicit.
+resolve_config_target(){
+  local cname=$1 cdir=$2
+  if [[ -n "$cdir" ]]; then TARGET_DIR=$(abspath "$cdir"); TARGET_FILE="$TARGET_DIR/city.yaml"; return 0; fi
+  if [[ -n "$cname" ]]; then TARGET_DIR=$(city_dir_by_name "$cname"); TARGET_FILE="$TARGET_DIR/city.yaml"; return 0; fi
+  if [[ -n "${GORK_CITY_FILE:-}" ]]; then TARGET_FILE="$GORK_CITY_FILE"; TARGET_DIR=$(dirname -- "$GORK_CITY_FILE"); return 0; fi
+  if [[ -n "${GORK_CITY_DIR:-}"  ]]; then TARGET_DIR="$GORK_CITY_DIR"; TARGET_FILE="$TARGET_DIR/city.yaml"; return 0; fi
+  local d
+  if d=$(discover_city_dir); then TARGET_DIR="$d"; TARGET_FILE="$d/city.yaml"; return 0; fi
+  local n; n=$(registered_count)
+  if [[ "$n" -ge 2 ]]; then die "$EXIT_REFUSED" "ambiguous target city ($n registered, none pinned); pass --city/--city-dir or set GORK_CITY_DIR/GORK_CITY_FILE"; fi
+  if [[ "$n" -eq 1 ]]; then TARGET_DIR=$(expand_tilde "$(yq '.cities[0]' "$(cities_file)")"); TARGET_FILE="$TARGET_DIR/city.yaml"; return 0; fi
+  TARGET_DIR=$(xdg_city_dir); TARGET_FILE="$TARGET_DIR/city.yaml"; return 0
+}
+
+# config city <name>: create/locate a city-dir, deploy examples, write city.yaml
+# (.city, optional .default_runtime), register the dir in <cities-file>.
+cmd_config_city(){
+  local name="" cli_city_dir="" default_runtime="" no_examples=0 no_register=0 force=0 dry=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help) print_cmd_help config; exit 0;;
+      --city-dir) cli_city_dir=$2; shift 2;;
+      --default-runtime) default_runtime=$2; shift 2;;
+      --no-examples) no_examples=1; shift;;
+      --no-register) no_register=1; shift;;
+      --force) force=1; shift;;
+      --dry-run) dry=1; shift;;
+      -*) die "$EXIT_GENERIC" "unknown config city option: $1";;
+      *) [[ -z "$name" ]] && name=$1 || die "$EXIT_GENERIC" "unexpected argument: $1"; shift;;
+    esac
+  done
+  [[ -n "$name" ]] || die "$EXIT_GENERIC" "usage: gork config city <name> [--city-dir DIR] [--default-runtime NAME] [--no-examples] [--no-register] [--force] [--dry-run]"
+
+  local city_dir; city_dir=$(abspath "${cli_city_dir:-$(xdg_city_dir)/$name}")
+  local file="$city_dir/city.yaml"
+
+  # Clobber guard: renaming an already-set, differing .city needs --force.
+  if [[ -f "$file" ]]; then
+    local cur; cur=$(yq '.city // ""' "$file" 2>/dev/null)
+    if [[ -n "$cur" && "$cur" != "$name" && $force -eq 0 ]]; then
+      die "$EXIT_REFUSED" "$file already names city '$cur'; use --force to rename to '$name'"
+    fi
   fi
 
-  [[ $do_city -eq 1 ]] && warn "city registration is optional; edit city.example.yaml -> city.yaml in a city-dir (selected via GORK_CITY_DIR / cities.yaml)"
-  [[ $do_rig  -eq 1 ]] && warn "rig registration is optional; add the repo under .repos in your city config"
+  export GK_CITY="$name"
+  local expr='.city = strenv(GK_CITY)'
+  [[ -n "$default_runtime" ]] && { export GK_DR="$default_runtime"; expr="$expr | .default_runtime = strenv(GK_DR)"; }
 
-  printf 'gork: setup complete in %s\n' "$city_dir" >&2
+  if [[ $dry -eq 1 ]]; then commit_config "$file" "$expr" city.schema.json 1; return 0; fi
+
+  mkdir -p "$city_dir/mirrors" "$city_dir/worktrees" "$city_dir/roles"
+  [[ $no_examples -eq 0 ]] && deploy_examples "$city_dir"
+  commit_config "$file" "$expr" city.schema.json 0
+  [[ $no_register -eq 0 ]] && registry_add "$city_dir" 0
+  warn "city '$name' configured at $city_dir$([[ $no_register -eq 1 ]] && printf ' (unregistered)')"
   return 0
+}
+
+# config repo <name> --path PATH: write .repos.<name> into the resolved city.
+cmd_config_repo(){
+  local name="" path="" branch="" forge="" set_default=0 no_mirror=0 dry=0 cli_city="" cli_city_dir=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help) print_cmd_help config; exit 0;;
+      --path) path=$2; shift 2;;
+      --branch) branch=$2; shift 2;;
+      --forge-url) forge=$2; shift 2;;
+      --default) set_default=1; shift;;
+      --no-mirror) no_mirror=1; shift;;
+      --city) cli_city=$2; shift 2;;
+      --city-dir) cli_city_dir=$2; shift 2;;
+      --dry-run) dry=1; shift;;
+      -*) die "$EXIT_GENERIC" "unknown config repo option: $1";;
+      *) [[ -z "$name" ]] && name=$1 || die "$EXIT_GENERIC" "unexpected argument: $1"; shift;;
+    esac
+  done
+  [[ -n "$name" ]] || die "$EXIT_GENERIC" "usage: gork config repo <name> --path PATH [--branch NAME] [--forge-url URL] [--default] [--no-mirror] [--city NAME | --city-dir DIR] [--dry-run]"
+
+  resolve_config_target "$cli_city" "$cli_city_dir"
+  local file="$TARGET_FILE" city_dir="$TARGET_DIR"
+
+  export GK_NAME="$name"
+  local isnew=1
+  [[ -f "$file" && "$(yq '(.repos // {}) | has(strenv(GK_NAME))' "$file" 2>/dev/null)" == "true" ]] && isnew=0
+  [[ $isnew -eq 1 && -z "$path" ]] && die "$EXIT_REFUSED" "new repo '$name' requires --path"
+
+  # Branch: explicit --branch, else (new repo) the checkout's HEAD, else master.
+  local br="$branch"
+  if [[ -z "$br" && $isnew -eq 1 ]]; then
+    br=$(git -C "$(expand_tilde "$path")" symbolic-ref --short HEAD 2>/dev/null || true); [[ -n "$br" ]] || br=master
+  fi
+
+  local expr='.repos[strenv(GK_NAME)] = (.repos[strenv(GK_NAME)] // {})'
+  [[ -n "$path"  ]] && { export GK_PATH; GK_PATH=$(expand_tilde "$path"); expr="$expr | .repos[strenv(GK_NAME)].path = strenv(GK_PATH)"; }
+  [[ -n "$br"    ]] && { export GK_BRANCH="$br";  expr="$expr | .repos[strenv(GK_NAME)].default_branch = strenv(GK_BRANCH)"; }
+  [[ -n "$forge" ]] && { export GK_FORGE="$forge"; expr="$expr | .repos[strenv(GK_NAME)].forge_url = strenv(GK_FORGE)"; }
+  if [[ $set_default -eq 1 ]]; then expr="$expr | .default_repo = strenv(GK_NAME)"
+  else expr="$expr | .default_repo = (.default_repo // strenv(GK_NAME))"; fi
+
+  commit_config "$file" "$expr" city.schema.json "$dry"
+  [[ $dry -eq 1 ]] && return 0
+
+  # Best-effort mirror under the target city-dir (SHOULD; skip with --no-mirror).
+  if [[ $no_mirror -eq 0 && -n "$path" ]]; then
+    local pp; pp=$(expand_tilde "$path")
+    [[ -d "$pp" ]] && { ( GORK_CITY_DIR="$city_dir" ensure_mirror "$name" "$pp" ) >/dev/null 2>&1 || warn "mirror setup failed for $name (continuing)"; }
+  fi
+  warn "repo '$name' configured in $file"
+  return 0
+}
+
+# config runtime <name>: write .runtimes.<name> into the resolved city.
+cmd_config_runtime(){
+  local name="" bin="" model="" dry=0 cli_city="" cli_city_dir=""
+  local -a xargs=() xenvs=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help) print_cmd_help config; exit 0;;
+      --bin) bin=$2; shift 2;;
+      --default-model) model=$2; shift 2;;
+      --extra-arg) xargs+=("$2"); shift 2;;
+      --extra-env) xenvs+=("$2"); shift 2;;
+      --city) cli_city=$2; shift 2;;
+      --city-dir) cli_city_dir=$2; shift 2;;
+      --dry-run) dry=1; shift;;
+      -*) die "$EXIT_GENERIC" "unknown config runtime option: $1";;
+      *) [[ -z "$name" ]] && name=$1 || die "$EXIT_GENERIC" "unexpected argument: $1"; shift;;
+    esac
+  done
+  [[ -n "$name" ]] || die "$EXIT_GENERIC" "usage: gork config runtime <name> [--bin PATH] [--default-model ID] [--extra-arg ARG] [--extra-env K=V] [--city NAME | --city-dir DIR] [--dry-run]"
+
+  resolve_config_target "$cli_city" "$cli_city_dir"
+  local file="$TARGET_FILE"
+
+  export GK_NAME="$name"
+  # --bin defaults to the runtime name (read-time), so write bin only when given.
+  local expr='.runtimes[strenv(GK_NAME)] = (.runtimes[strenv(GK_NAME)] // {})'
+  [[ -n "$bin"   ]] && { export GK_BIN="$bin";     expr="$expr | .runtimes[strenv(GK_NAME)].bin = strenv(GK_BIN)"; }
+  [[ -n "$model" ]] && { export GK_MODEL="$model"; expr="$expr | .runtimes[strenv(GK_NAME)].default_model = strenv(GK_MODEL)"; }
+  local i=0 a
+  for a in "${xargs[@]:-}"; do
+    [[ ${#xargs[@]} -eq 0 ]] && break
+    export "GK_XA$i=$a"
+    expr="$expr | .runtimes[strenv(GK_NAME)].extra_args = ((.runtimes[strenv(GK_NAME)].extra_args // []) + [strenv(GK_XA$i)])"
+    i=$((i+1))
+  done
+  local j=0 kv
+  for kv in "${xenvs[@]:-}"; do
+    [[ ${#xenvs[@]} -eq 0 ]] && break
+    export "GK_EK$j=${kv%%=*}" "GK_EV$j=${kv#*=}"
+    expr="$expr | .runtimes[strenv(GK_NAME)].extra_env[strenv(GK_EK$j)] = strenv(GK_EV$j)"
+    j=$((j+1))
+  done
+
+  commit_config "$file" "$expr" city.schema.json "$dry"
+  [[ $dry -eq 0 ]] && warn "runtime '$name' configured in $file"
+  return 0
+}
+
+cmd_config(){
+  local noun=${1:-}; shift || true
+  case "$noun" in
+    -h|--help) print_cmd_help config; return 0;;
+    city|repo|runtime) "cmd_config_$noun" "$@";;
+    "") die "$EXIT_GENERIC" "usage: gork config {city,repo,runtime} <name> [...]";;
+    *)  die "$EXIT_GENERIC" "unknown config target: $noun (expected city|repo|runtime)";;
+  esac
 }
 
 # ===== help (stdout, exit 0 — explicit help is a success facility, not an error) =====
 print_top_help(){
   cat <<'EOF'
-usage: gork [-h] {spawn,send,list,kill,close,usage,watch,whoami,setup} ...
+usage: gork [-h] {spawn,send,list,kill,close,usage,watch,whoami,config} ...
 
 Spawn and coordinate LLM coding-agent sessions in git worktrees + tmux.
 
@@ -891,7 +1119,7 @@ commands (run: gork <command> -h   for details):
   usage    parse the runtime's /usage block into JSON
   watch    block until a window disappears (optionally --reap when idle)
   whoami   print this pane's managed-agent identity
-  setup    materialize the example city config (embedded in standalone binaries)
+  config   write/merge config: register a city, repo, or runtime
 
 prompt layers (composed at spawn: plain concatenation, blank-line joined, no templating):
   default order: user -> city -> role -> repo   (override per role via roles.<role>.layers)
@@ -1011,14 +1239,28 @@ resolved from $TMUX_PANE.
 exit codes: 0 ok | 4 not inside a managed agent window
 EOF
   ;;
-  setup) cat <<'EOF'
-usage: gork setup [--runtime NAME] [--model NAME]
+  config) cat <<'EOF'
+usage: gork config city    <name> [--city-dir DIR] [--default-runtime NAME]
+                                  [--no-examples] [--no-register] [--force] [--dry-run]
+       gork config repo    <name> --path PATH [--branch NAME] [--forge-url URL]
+                                  [--default] [--no-mirror] [--city NAME | --city-dir DIR] [--dry-run]
+       gork config runtime <name> [--bin PATH] [--default-model ID] [--extra-arg ARG]
+                                  [--extra-env K=V] [--city NAME | --city-dir DIR] [--dry-run]
 
-Materialize the example city config and role set into the city dir
-(GORK_CITY_DIR, default ~/.local/share/gork). Standalone binaries carry an
-embedded copy of the examples; a config/ beside the binary overrides it.
+Write/merge config. The sub-noun is the config layer, <name> is the instance.
+Every write is create-or-merge (never-delete, idempotent), validated against the
+embedded schema, backed up to <file>.bak, and skippable with --dry-run.
 
-exit codes: 0 ok | 2 generic
+  city     create/locate a city-dir, deploy examples, write city.yaml, and
+           register the dir in <cities-file> (skip the registry with --no-register)
+  repo     write .repos.<name> (path/default_branch/forge_url) + set up its mirror
+  runtime  write .runtimes.<name> (bin/default_model/extra_args/extra_env)
+
+repo/runtime target the city resolved like spawn (override: --city / --city-dir);
+they refuse (exit 3) when 2+ cities are registered and none is pinned.
+
+exit codes: 0 ok | 2 generic / bad args / schema-invalid | 3 refused
+            (ambiguous target city, clobbered .city without --force, new repo missing --path)
 EOF
   ;;
   esac
@@ -1028,9 +1270,9 @@ EOF
 cmd=${1:-}; shift || true
 case "$cmd" in
   -h|--help) print_top_help; exit 0 ;;
-  spawn|send|list|kill|close|usage|watch|whoami|setup)
+  spawn|send|list|kill|close|usage|watch|whoami|config)
     case "${1:-}" in -h|--help) print_cmd_help "$cmd"; exit 0 ;; esac
     "cmd_$cmd" "$@" ;;
-  "") printf 'usage: gork {spawn,send,list,kill,close,usage,watch,whoami,setup} ...\n' >&2; exit "${EXIT_GENERIC:-2}" ;;
+  "") printf 'usage: gork {spawn,send,list,kill,close,usage,watch,whoami,config} ...\n' >&2; exit "${EXIT_GENERIC:-2}" ;;
   *) printf 'gork: unknown command: %s\n' "$cmd" >&2; exit "${EXIT_GENERIC:-2}" ;;
 esac

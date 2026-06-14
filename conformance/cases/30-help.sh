@@ -25,7 +25,7 @@ assert_exit 0 "$rc" "-h exits 0"
 assert_contains "usage: gork" "$h" "-h prints a usage line"
 
 # --- per-command help: every command answers -h with its own usage, exit 0 ---
-for c in spawn send list kill close usage watch whoami setup; do
+for c in spawn send list kill close usage watch whoami config; do
   o=$(gork "$c" -h); rc=$?
   assert_exit 0 "$rc" "gork $c -h exits 0"
   assert_contains "usage: gork $c" "$o" "gork $c -h prints its own usage"
