@@ -32,8 +32,8 @@ func cmdClose(args []string) error {
 	}
 
 	role, _ := parseSession(win)
-	persistent := cfg.get("roles", role, "persistent")
-	cityDir := envOr("GORK_CITY_DIR", expandTilde(cfg.get("city_dir")))
+	keep := cfg.get("roles", role, "keep_worktree")
+	cityDir := resolveCityDir()
 	worktree := filepath.Join(cityDir, "worktrees", win)
 	mirror := mirrorPath(cfg.get("default_repo"))
 
@@ -44,7 +44,8 @@ func cmdClose(args []string) error {
 	} else {
 		_ = os.Chdir("/")
 	}
-	if persistent != "true" {
+	// Roles default to ephemeral (worktree removed); keep_worktree:true keeps it.
+	if keep != "true" {
 		worktreeRemove(mirror, "force", worktree)
 	}
 	killWindow(win)

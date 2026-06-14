@@ -8,7 +8,7 @@ import (
 )
 
 func mirrorPath(repo string) string {
-	return filepath.Join(os.Getenv("GORK_CITY_DIR"), "mirrors", repo)
+	return filepath.Join(resolveCityDir(), "mirrors", repo)
 }
 
 func gitOut(args ...string) (string, error) {

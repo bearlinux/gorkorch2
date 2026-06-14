@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -127,7 +128,13 @@ func newWindow(name, cwd string, env, argv []string) error {
 	for _, a := range args {
 		total += len(a) + 1
 	}
-	if total > 8192 {
+	maxBytes := 8192
+	if v := os.Getenv("TMUX_COMMAND_MAX_BYTES"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			maxBytes = n
+		}
+	}
+	if total > maxBytes {
 		return errf(exGeneric, "tmux new-window command too long (%d bytes); reduce env/args", total)
 	}
 	return exec.Command("tmux", args...).Run()

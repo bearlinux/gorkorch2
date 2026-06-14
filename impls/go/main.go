@@ -5,7 +5,7 @@ import (
 	"os"
 )
 
-const usage = "usage: gork {spawn,send,list,kill,close,usage,watch,whoami,setup} ..."
+const usage = "usage: gork {spawn,send,list,kill,close,usage,watch,whoami,config} ..."
 
 func main() {
 	args := os.Args[1:]
@@ -42,8 +42,8 @@ func main() {
 		err = cmdWatch(rest)
 	case "whoami":
 		err = cmdWhoami(rest)
-	case "setup":
-		err = cmdSetup(rest)
+	case "config":
+		err = cmdConfig(rest)
 	default:
 		fmt.Fprintf(os.Stderr, "gork: unknown command: %s\n", cmd)
 		os.Exit(exGeneric)

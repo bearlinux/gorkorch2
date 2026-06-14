@@ -2,12 +2,13 @@
 
 The **Go** implementation of `gork` — the bake-off's minimal-toolchain contender.
 **Full spec surface**: all nine commands
-(`spawn send list kill close usage watch whoami setup`) and all three runtime
+(`spawn send list kill close usage watch whoami config`) and all three runtime
 adapters (claude-code, cursor, opencode).
 
 ## Dependencies
 
-- Build: Go 1.25, `gopkg.in/yaml.v3` (fetched at build time; the binary embeds it).
+- Build: Go 1.25, `gopkg.in/yaml.v3` + `github.com/santhosh-tekuri/jsonschema/v5`
+  (fetched at build time; the binary embeds them and the config schemas).
 - Runtime on the target: **nothing** beyond `git` + `tmux`. No language runtime, no
   registry fetch. (`jq` only for the conformance assertions.)
 

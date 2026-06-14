@@ -30,7 +30,7 @@ func cmdKill(args []string) error {
 	cfg := loadConfig()
 	repo := cfg.resolve(cliRepo, "", "default_repo")
 	mirror := mirrorPath(repo)
-	cityDir := envOr("GORK_CITY_DIR", expandTilde(cfg.get("city_dir")))
+	cityDir := resolveCityDir()
 
 	if allStopped {
 		out, _ := tRun("list-windows", "-t", city(), "-F", "#{window_name}|#{pane_dead}")
