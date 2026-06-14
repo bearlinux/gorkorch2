@@ -45,7 +45,25 @@
     "default_runtime": { "type": "string", "description": "Runtime used when a role/spawn specifies none.", "examples": ["claude-code"] },
     "fallback_runtime": { "type": "string", "description": "Runtime used when the resolved one is unavailable." },
     "layers": { "type": "array", "items": { "type": "string" }, "description": "Ordered prompt-composition layers, cat'd in order; a layer is included by listing it.", "default": ["user", "city", "role", "repo"], "examples": [["user", "city", "role", "repo"]] },
-    "layer_files": { "type": "object", "additionalProperties": { "type": "string", "description": "Path to that layer's file." }, "description": "Layer-name -> file-path map: the key is a prompt-layer name (e.g. user, city, or a custom layer listed in .layers), the value is the path to its file. The role and repo layers are NOT set here (role -> <city-dir>/roles/<role>/agents.md; repo -> the worktree's AGENTS.md).", "examples": [{ "user": "~/.config/gork/user.agents.md", "city": "~/.local/share/gork/mycity/city.agents.md" }] },
+    "layer_files": {
+      "type": "object",
+      "description": "Layer-name -> file-location map. Key is a prompt-layer name (e.g. user, city, or a custom layer listed in .layers). Value is either a string (absolute or ~-expanded path) or {path, relative_to} where path resolves against the named base. No ${var} interpolation here — bases are explicit. The role and repo layers are NOT set here (role -> <city-dir>/roles/<role>/agents.md; repo -> the worktree's AGENTS.md).",
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "string", "description": "Absolute or ~-expanded path to the layer's file." },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string", "description": "Path to the layer's file, resolved against relative_to." },
+              "relative_to": { "enum": ["worktree", "city_dir", "home", "cwd"], "description": "Base the path resolves against: worktree (e.g. a pre_runtime_hook-generated file), city_dir, home, or cwd (the spawn invocation dir)." }
+            },
+            "required": ["path", "relative_to"]
+          }
+        ]
+      },
+      "examples": [{ "user": "~/.config/gork/user.agents.md", "generated": { "path": ".gorkorch/generated.md", "relative_to": "worktree" } }]
+    },
     "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] }, "description": "City-wide window env (lowest precedence: .env < runtime extra_env < --env)." },
     "models": { "description": "Removed — models are per-runtime now (.runtimes.<rt>.default_model).", "not": {} },
     "city_dir": { "description": "Removed — the city-dir is the directory holding this file; its path is recorded in cities.yaml.", "not": {} },
