@@ -8,15 +8,14 @@ import java.util.List;
 public final class Cc implements Adapter {
     public String promptPath(String worktree) { return worktree + "/.gorkorch/.spawn/system-prompt.md"; }
 
-    public List<String> buildArgv(String session, String prompt, String model) {
-        String bin = Cfg.get("runtimes", "claude-code", "bin");
+    public List<String> buildArgv(SpawnCtx ctx, String session, String prompt, String model) {
+        String bin = ctx.rtGet("bin");
         if (bin.isEmpty()) bin = "claude";
         List<String> a = new ArrayList<>(List.of(bin, "--dangerously-skip-permissions", "--disallowedTools", "AskUserQuestion"));
-        String settings = Cfg.get("runtimes", "claude-code", "settings");
+        String settings = ctx.rtGet("settings");
         if (!settings.isEmpty()) { a.add("--settings"); a.add(Cfg.expandTilde(settings)); }
         a.add("--name"); a.add(session);
         a.add("--append-system-prompt-file"); a.add(prompt);
-        for (String x : Cfg.list("runtimes", "claude-code", "extra_args")) if (!x.isEmpty()) a.add(x);  // §353
         if (!model.isEmpty()) { a.add("--model"); a.add(model); }
         return a;
     }

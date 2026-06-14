@@ -3,7 +3,7 @@ package gork;
 import java.util.ArrayList;
 import java.util.List;
 
-/** §349: a runtime defined entirely in config (.runtimes.<name>.{bin,args,prompt_file}). */
+/** A runtime defined entirely in config (.runtimes.<name>.{bin,args,prompt_file}). */
 public final class Generic implements Adapter {
     private final String name;
 
@@ -15,10 +15,12 @@ public final class Generic implements Adapter {
         return worktree + "/" + pf;
     }
 
-    public List<String> buildArgv(String session, String prompt, String model) {
+    public List<String> buildArgv(SpawnCtx ctx, String session, String prompt, String model) {
         List<String> a = new ArrayList<>();
-        a.add(Cfg.get("runtimes", name, "bin"));
-        for (String x : Cfg.list("runtimes", name, "args")) if (!x.isEmpty()) a.add(x);
+        String bin = ctx.rtGet("bin");
+        if (bin.isEmpty()) bin = name;
+        a.add(bin);
+        for (String x : ctx.rtList("args")) if (!x.isEmpty()) a.add(x);
         if (!model.isEmpty()) { a.add("--model"); a.add(model); }
         return a;
     }

@@ -17,7 +17,7 @@ public final class Kill {
 
         String repo = Cfg.resolve(cliRepo, "", "default_repo");
         String mirror = Git.mirrorPath(repo);
-        String cityDir = Prompt.envOr("GORK_CITY_DIR", Cfg.expandTilde(Cfg.get("city_dir")));
+        String cityDir = Cfg.resolveCityDir();
 
         if (allStopped) {
             String out = Tmux.t("list-windows", "-t", Tmux.city(), "-F", "#{window_name}|#{pane_dead}").out();

@@ -21,8 +21,8 @@ public final class Cursor implements Adapter {
         }
     }
 
-    public List<String> buildArgv(String session, String prompt, String model) {
-        String bin = Cfg.get("runtimes", "cursor", "bin");
+    public List<String> buildArgv(SpawnCtx ctx, String session, String prompt, String model) {
+        String bin = ctx.rtGet("bin");
         if (bin.isEmpty()) bin = "cursor-agent";
         List<String> a = new ArrayList<>(List.of(bin));   // bare TUI; prompt is the rule file
         if (!model.isEmpty()) { a.add("--model"); a.add(model); }
@@ -30,7 +30,7 @@ public final class Cursor implements Adapter {
     }
 
     public void postSpawn(String session, String worktree) {
-        String root = Prompt.envOr("GORK_CURSOR_ROOT", System.getenv("HOME") + "/.cursor");
+        String root = Cfg.envOr("GORK_CURSOR_ROOT", Cfg.home() + "/.cursor");
         String san = worktree.replace('/', '_').replace(' ', '_');
         try {
             Files.createDirectories(Path.of(root, "projects", san));
@@ -38,8 +38,8 @@ public final class Cursor implements Adapter {
         } catch (Exception ignore) {}
     }
 
-    public void waitInputReady(String session) {   // §358
-        List<String> pats = Cfg.list("runtimes", "cursor", "input_ready_patterns");
+    public void waitInputReady(SpawnCtx ctx, String session) {
+        List<String> pats = ctx.rtList("input_ready_patterns");
         if (pats.isEmpty()) return;
         int timeout = 45;
         String t = System.getenv("GORK_INPUT_WAIT_TIMEOUT");

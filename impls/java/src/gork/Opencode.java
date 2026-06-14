@@ -26,8 +26,8 @@ public final class Opencode implements Adapter {
         }
     }
 
-    public List<String> buildArgv(String session, String prompt, String model) {
-        String bin = Cfg.get("runtimes", "opencode", "bin");
+    public List<String> buildArgv(SpawnCtx ctx, String session, String prompt, String model) {
+        String bin = ctx.rtGet("bin");
         if (bin.isEmpty()) bin = "opencode";
         String role = Naming.parseSession(session)[0];
         List<String> a = new ArrayList<>(List.of(bin, "--agent", role));

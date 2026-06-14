@@ -3,7 +3,7 @@ package gork;
 import java.util.Arrays;
 
 public final class Main {
-    static final String USAGE = "usage: gork {spawn,send,list,kill,close,usage,watch,whoami,setup} ...";
+    static final String USAGE = "usage: gork {spawn,send,list,kill,close,usage,watch,whoami,config} ...";
 
     public static void main(String[] args) {
         try {
@@ -32,7 +32,7 @@ public final class Main {
                 case "usage" -> Usage.run(rest);
                 case "watch" -> Watch.run(rest);
                 case "whoami" -> Whoami.run(rest);
-                case "setup" -> Setup.run(rest);
+                case "config" -> Config.run(rest);
                 default -> {
                     System.err.println("gork: unknown command: " + cmd);
                     System.exit(Core.EX_GENERIC);

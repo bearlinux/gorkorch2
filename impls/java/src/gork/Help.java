@@ -1,11 +1,13 @@
 package gork;
 
 // Help text. Text blocks are written flush-left (closing """ at column 0) so the
-// body indentation is preserved verbatim. Kept byte-identical to the other impls.
+// body indentation is preserved verbatim. Kept aligned with the bash impl.
 public final class Help {
+    private Help() {}
+
     static final String TOP =
 """
-usage: gork [-h] {spawn,send,list,kill,close,usage,watch,whoami,setup} ...
+usage: gork [-h] {spawn,send,list,kill,close,usage,watch,whoami,config} ...
 
 Spawn and coordinate LLM coding-agent sessions in git worktrees + tmux.
 
@@ -18,7 +20,7 @@ commands (run: gork <command> -h   for details):
   usage    parse the runtime's /usage block into JSON
   watch    block until a window disappears (optionally --reap when idle)
   whoami   print this pane's managed-agent identity
-  setup    materialize the example city config (embedded in standalone binaries)
+  config   write/merge config: register a city, repo, or runtime
 
 prompt layers (composed at spawn: plain concatenation, blank-line joined, no templating):
   default order: user -> city -> role -> repo   (override per role via roles.<role>.layers)
@@ -28,9 +30,12 @@ prompt layers (composed at spawn: plain concatenation, blank-line joined, no tem
     repo   <worktree>/AGENTS.md                 (read from the agent's worktree; versions with the branch)
   absent layer files are skipped silently; gork spawn --dry-run lists each path and whether it resolved.
 
-environment:
-  GORK_CONFIG    config file (default ~/.config/gork/city.yaml)
-  GORK_CITY_DIR  city state dir (worktrees, mirrors, roles)
+environment (active-config resolution, first hit wins):
+  GORK_CITY_FILE    a city.yaml path (highest precedence)
+  GORK_CITY_DIR     a city-dir (holds city.yaml, worktrees/, mirrors/)
+                    else: CWD discovery (nearest city.yaml at/above $PWD)
+  GORK_CITIES_FILE  host registry of city-dirs (default ~/.config/gork/cities.yaml;
+                    its default city is used last, before the ~/.local/share/gork fallback)
 
 exit codes: 0 ok | 1 reserved (crash) | 2 generic/bad-args | 3 precondition-refused | 4 not-found | 5 worktree-drift
 """;
@@ -48,14 +53,14 @@ options:
   --first-action TEXT     first user turn to send after spawn
   --roles-dir DIR         override the role-set directory
   --runtime NAME          claude-code | cursor | opencode (default: config)
-  --model NAME            model override for the runtime
+  --model NAME            model override: a bare id, or a <runtime>:<model> tuple
   --input-wait-timeout N  seconds to wait for the runtime input box
   --env KEY=VAL           extra environment for the runtime (repeatable)
   --switch                switch the tmux client to the new window
   --reuse-worktree        reuse an existing <role>_<slug> worktree
   --dry-run               print the spawn plan (incl. prompt layers) and exit 0
 
-exit codes: 0 ok | 2 generic / name collision / model-unknown
+exit codes: 0 ok | 2 generic / name collision / unknown ${var} | 4 hook aborted | 5 worktree drift
 """;
 
     static final String SEND =
@@ -140,15 +145,29 @@ resolved from $TMUX_PANE.
 exit codes: 0 ok | 4 not inside a managed agent window
 """;
 
-    static final String SETUP =
+    static final String CONFIG =
 """
-usage: gork setup [--runtime NAME] [--model NAME]
+usage: gork config city    <name> [--city-dir DIR] [--default-runtime NAME]
+                                  [--no-examples] [--no-register] [--force] [--dry-run]
+       gork config repo    <name> --path PATH [--branch NAME] [--forge-url URL]
+                                  [--default] [--no-mirror] [--city NAME | --city-dir DIR] [--dry-run]
+       gork config runtime <name> [--bin PATH] [--default-model ID] [--extra-arg ARG]
+                                  [--extra-env K=V] [--city NAME | --city-dir DIR] [--dry-run]
 
-Materialize the example city config and role set into the city dir
-(GORK_CITY_DIR, default ~/.local/share/gork). Standalone binaries carry an
-embedded copy of the examples; a config/ beside the binary overrides it.
+Write/merge config. The sub-noun is the config layer, <name> is the instance.
+Every write is create-or-merge (never-delete, idempotent), validated against the
+embedded schema, backed up to <file>.bak, and skippable with --dry-run.
 
-exit codes: 0 ok | 2 generic
+  city     create/locate a city-dir, deploy examples, write city.yaml, and
+           register the dir in <cities-file> (skip the registry with --no-register)
+  repo     write .repos.<name> (path/default_branch/forge_url) + set up its mirror
+  runtime  write .runtimes.<name> (bin/default_model/extra_args/extra_env)
+
+repo/runtime target the city resolved like spawn (override: --city / --city-dir);
+they refuse (exit 3) when 2+ cities are registered and none is pinned.
+
+exit codes: 0 ok | 2 generic / bad args / schema-invalid | 3 refused
+            (ambiguous target city, clobbered .city without --force, new repo missing --path)
 """;
 
     static boolean isFlag(String a) {
@@ -169,7 +188,7 @@ exit codes: 0 ok | 2 generic
             case "usage" -> USAGE;
             case "watch" -> WATCH;
             case "whoami" -> WHOAMI;
-            case "setup" -> SETUP;
+            case "config" -> CONFIG;
             default -> null;
         };
     }

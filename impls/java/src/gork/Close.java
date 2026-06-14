@@ -19,14 +19,15 @@ public final class Close {
         }
 
         String role = Naming.parseSession(win)[0];
-        String persistent = Cfg.get("roles", role, "persistent");
-        String cityDir = Prompt.envOr("GORK_CITY_DIR", Cfg.expandTilde(Cfg.get("city_dir")));
+        String keep = Cfg.get("roles", role, "keep_worktree");
+        String cityDir = Cfg.resolveCityDir();
         String worktree = cityDir + "/worktrees/" + win;
         String mirror = Git.mirrorPath(Cfg.get("default_repo"));
 
         // git is always invoked with -C <mirror>, never from inside the worktree,
         // so the chdir-before-remove requirement holds structurally (Java can't chdir).
-        if (!persistent.equals("true")) Git.worktreeRemove(mirror, true, worktree);
+        // Roles default to ephemeral; keep_worktree:true roles keep their worktree.
+        if (!keep.equals("true")) Git.worktreeRemove(mirror, true, worktree);
         Tmux.killWindow(win);
     }
 }
