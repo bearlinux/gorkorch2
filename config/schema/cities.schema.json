@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://gorkorch/cities.schema.json",
+  "title": "gork city registry",
+  "description": "Host-level registry of cities: a list of city-dir paths plus a default. Lives at ${XDG_CONFIG_HOME:-~/.config}/gork/cities.yaml (override GORK_CITIES_FILE). A city created with `gork config city --no-register` is absent here.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "cities": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Registered city-dir paths (each directory holds a city.yaml).",
+      "examples": [["~/.local/share/gork/mycity", "~/.local/share/gork/other"]]
+    },
+    "default": {
+      "type": "string",
+      "description": "Default city-dir path, used when neither GORK_CITY_FILE/GORK_CITY_DIR nor CWD discovery pins a city.",
+      "examples": ["~/.local/share/gork/mycity"]
+    }
+  },
+  "required": ["cities"]
+}
