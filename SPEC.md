@@ -79,7 +79,7 @@ an example set that `<cli> config city` can install.
 **deacon** coordinates execution by spawning agents and coordinating dependencies and capacity.
 **mayor** human interface and top level coordinator who prioritizes human intent.
 **architect** planning agent that plans technical direction on critical decisions before work dispatch.
-**crew** is a persistent agent for human interaction for focused meatbag director work that is not distracted by high level coordination activities.
+**crew** is a long-lived agent for human interaction for focused meatbag director work that is not distracted by high level coordination activities.
 **decomposer** splits oversized issues into children.
 
 ### 1.2 spawn mechanism
@@ -140,7 +140,7 @@ options:
                             `<runtime>:<model>` tuple (the runtime part selects
                             and validates the runtime; the id is passed through,
                             never matched against an alias list). Resolution: CLI
-                            > `.roles.<role>.model` > `.runtimes.<rt>.default_model`
+                            > `.roles.<role>.runtime_overrides.default_model` > `.runtimes.<rt>.default_model`
                             > the runtime's built-in default.
   --input-wait-timeout S    Seconds to wait for the TUI input-ready state before
                             paste-injecting the first turn (claude-code 15s,
@@ -168,7 +168,7 @@ agent can always learn its own name. The variable names never derive from
 list. A model reference is a bare id (resolved within the active runtime) or a
 `<runtime>:<model>` tuple (the runtime part is validated against `.runtimes`; the
 id is passed through to the runtime, never validated by `<cli>`). Precedence:
-`--model` > `.roles.<role>.model` > `.runtimes.<rt>.default_model` > the runtime's
+`--model` > `.roles.<role>.runtime_overrides.default_model` > `.runtimes.<rt>.default_model` > the runtime's
 built-in default.
 
 **Runtime launch extras.** `.runtimes.<rt>.extra_args` (a list) is appended to
@@ -176,6 +176,15 @@ the runtime argv as extra flags, before any trailing positional the adapter
 requires; `.runtimes.<rt>.extra_env` (a map) is merged into the window env
 (precedence `.env` < `extra_env` < `--env`; identity env is not overridable).
 Both support `${var}` interpolation.
+
+**Runtime overrides.** A role may override any runtime attribute via
+`.roles.<role>.runtime_overrides` (same shape as a `.runtimes.<rt>` record): the
+effective runtime config for a spawn is the selected runtime merged with the
+role's overrides — scalars and lists (`default_model`, `bin`, `extra_args`)
+**replace**, maps (`extra_env`) **shallow-merge**. This covers `default_model`,
+`extra_args`/`extra_env`, the hooks, etc., so per-role tuning needs no
+special-casing. (`runtime` is configured via `--bin` defaulting to the runtime
+name; profiles — a named, reusable override set — are deferred.)
 
 **Variable interpolation (`${var}`).** Used **only** by `extra_args`,
 `extra_env`, and the structured hook args (below) — never by prompt composition
@@ -188,17 +197,21 @@ planned path), `mirror`, `forge_url`, `first_action`, `roles_dir`; env keys
 `$${`; an unknown variable aborts the spawn (exit `2`). `extra_env` values
 interpolate acyclically (they do not see other `extra_env` keys).
 
-**Hooks.** Two optional hook points, each a script path (string) or
+**Hooks.** Two optional **per-runtime** hook points —
+`.runtimes.<rt>.pre_spawn_hook` and `.runtimes.<rt>.pre_runtime_hook`
+(role-overridable via `runtime_overrides`) — each a script path (string) or
 `{script, args}` whose args are `${var}`-interpolated:
 - `pre_spawn_hook` — runs after variables resolve and **before** `git worktree
   add` (cwd `<city-dir>`); a cheap gate. Non-zero exit aborts the spawn (exit
   `4`) before any side effects.
-- `pre_runtime_hook` — runs **after** worktree add + prompt write and **before**
-  the runtime launches (cwd `<worktree>`); use it to write custom runtime files
-  into the worktree. Non-zero exit removes the worktree and aborts (exit `4`).
+- `pre_runtime_hook` — runs **after** worktree add but **before** prompt
+  composition and the runtime launch (cwd `<worktree>`); use it to write custom
+  runtime files, **including layer files the prompt then picks up** (§3.2).
+  Non-zero exit removes the worktree and aborts (exit `4`).
 
-`--dry-run` prints each resolved hook (script + interpolated args) and runs
-nothing.
+So the spawn order is: resolve vars → `pre_spawn_hook` → worktree add →
+`pre_runtime_hook` → compose prompt → launch runtime. `--dry-run` prints each
+resolved hook (script + interpolated args) and runs nothing.
 
 **Exit codes:** `0` ok; `2` generic / name collision / unknown `${var}` in a
 hook or extra-arg/env; `3` a protected main checkout has divergent local work;
@@ -254,9 +267,9 @@ worktree **before** killing the pane: in self-close, `<cli> close` runs inside
 the pane it is about to kill, so kill-first would die mid-flight and leak the
 worktree every time. Self-close MUST chdir out of the worktree (to
 `<city-dir>` or `/`) before `git worktree remove`, which refuses to remove
-the worktree it is run from. Ephemeral roles' worktrees are removed;
-roles marked persistent in city config (examples: mayor, deacon, crew) keep
-theirs.
+the worktree it is run from. Roles default to ephemeral (worktree removed);
+roles with `keep_worktree: true` in city config (examples: mayor, deacon, crew)
+keep theirs.
 
 **Exit codes:** `0` ok; `2` generic; `3` refused: ambiguous target (including
 `$TMUX_PANE` self-resolution failure); `4` session not found.
@@ -278,7 +291,7 @@ polls. Idle-detection patterns ("waiting for user input") are configured
 per-runtime in city config, with reasonable defaults shipped.
 
 With `--reap`: when the window crosses the idle threshold, close it (the
-equivalent of `<cli> close <window>`, so persistent-role worktree rules
+equivalent of `<cli> close <window>`, so `keep_worktree` rules
 apply) and exit. The named window is reaped regardless of role — naming it
 was the opt-in.
 
@@ -367,8 +380,9 @@ slice of the city.
   `runtimes`, `repos`, `layers`, defaults). This is the file `<cli>` reads.
 - `<cities-file>` is the host registry: a list of `<city-dir>` paths + a default.
 - Prompts live in `<city-dir>` subdirs — city layer `<city-dir>/city.agents.md`,
-  role layer `<city-dir>/roles/<role>/agents.md`; the user layer is host-global
-  and the rig/repo layer is the worktree's `AGENTS.md` (§3.2).
+  role layer `<roles-dir>/<role>/agents.md` (`<roles-dir>` = `--roles-dir` or
+  `<city-dir>/roles`); the user layer is host-global and the rig/repo layer is
+  the worktree's `AGENTS.md` (§3.2).
 - There is **no** separate live rig file: a rig's config is its `repos.<name>`
   record (`path`, `default_branch`, `forge_url`, optional overrides) — no key is
   declared in two places.
@@ -382,10 +396,10 @@ XDG-aware; the legacy `GORK_CONFIG` is retired.
 **Prompt-composition layering** (the city/rig split applied to prompts):
 
 - **City layer = fleet-owned, shared across every consumer repo.**
-  Configures what agent roles exist, whether a role is ephemeral, what prompts a
-  role always uses, whether non-ephemeral agents spawn at startup, what
-  persistent named agents exist, and the prompt composition order/selection
-  (example: user agents.md, city agents.md, role agents.md, repo agents.md).
+  Configures what agent roles exist, each role's worktree retention
+  (`keep_worktree`), what prompts a role always uses, and the prompt composition
+  order/selection (example: user agents.md, city agents.md, role agents.md, repo
+  agents.md).
 
 - **Rig/repo layer = consumer-repo-specific.**
   The worktree's `AGENTS.md` (prompt, versioned with the branch) plus the repo's
@@ -398,18 +412,25 @@ The system prompt is a dumb concatenation — `cat`-equivalent. No templating
 or variable interpolation, ever: anything dynamic reaches the agent via the
 identity env (§2.1), and a fork wanting dynamic prompts generates layer
 files before spawn rather than teaching `<cli>` a template language. (The bounded
-`${var}` facility for `extra_args` / `extra_env` / `pre_spawn_hook` args in §2.1
-is a separate surface — it never reads or writes prompt files.)
+`${var}` facility for `extra_args` / `extra_env` / hook args in §2.1 is a separate
+surface — it never reads or writes prompt files; the in-flow way to generate a
+prompt layer is a `pre_runtime_hook` writing a layer file, below.)
 
 - The ordered layer list lives in city config; the spec fixes only the
   default order: user → city → role → rig/repo (general to specific, most
   specific last).
-- Each layer resolves to one file. The role layer is the fixed filename
-  `roles/<role>/agents.md`; other files in the role dir are supporting docs
-  the prompt may reference, never auto-included. The rig/repo layer is read
-  from the worktree content itself (example: `AGENTS.md`), so repo prompt
-  additions version with the branch the agent is on — not from the main
-  checkout.
+- Each layer name in `.layers` resolves to one file. Built-in layers resolve by
+  convention: `user` → host file, `city` → `<city-dir>/city.agents.md`, `role` →
+  `<roles-dir>/<role>/agents.md` (other files in the role dir are supporting docs,
+  never auto-included), `repo` → the worktree's `AGENTS.md` (so repo prompt
+  additions version with the branch, not the main checkout). A custom layer, or a
+  relocated built-in, takes its location from a `.layer_files` entry
+  `{name, path, relative_to?}`: `path` is used as-is when absolute, else resolved
+  against `relative_to` (`worktree` / `city_dir` / `role_dir` / `home` / `cwd`),
+  which is required only for a relative `path`.
+- Composition runs **after** the `pre_runtime_hook` (§2.1) and before the runtime
+  launches, so a layer file the hook generated in the worktree (a custom layer,
+  or `AGENTS.md`) is included.
 - A missing layer file is skipped silently; absent layers are the normal
   case (example: a repo with no `AGENTS.md`). `--dry-run` and a spawn log
   line list each layer path and whether it resolved.
@@ -441,13 +462,17 @@ composed result.
 - MUST inject spec-fixed identity env (`AGENT_ROLE`, `AGENT_SLUG`, `AGENT_SESSION`, `AGENT_CITY`) into every agent window; the variable names never derive from `<cli>`.
 - SHOULD provide `<cli> whoami` resolving identity via `$TMUX_PANE`, as a fallback when the identity env is scrubbed.
 - MUST refuse to spawn (exit 2) when the worktree dir exists without `--reuse-worktree`, or when a tmux window of that name exists.
-- SHOULD support two hook points — `pre_spawn_hook` (before `git worktree add`, cwd `<city-dir>`, a cheap gate) and `pre_runtime_hook` (after worktree add + prompt write, before the runtime launches, cwd `<worktree>`, for writing custom runtime files) — each a script path or `{script, args}` with `${var}`-interpolated args; non-zero exit aborts (exit 4), and a `pre_runtime_hook` abort removes the worktree
+- SHOULD support two **per-runtime** hook points (`.runtimes.<rt>.pre_spawn_hook` / `.runtimes.<rt>.pre_runtime_hook`, role-overridable via `runtime_overrides`) — `pre_spawn_hook` (before `git worktree add`, cwd `<city-dir>`, a cheap gate) and `pre_runtime_hook` (after worktree add, **before** prompt composition + runtime launch, cwd `<worktree>`, for writing custom runtime files incl. layer files the prompt then includes) — each a script path or `{script, args}` with `${var}`-interpolated args; non-zero exit aborts (exit 4), and a `pre_runtime_hook` abort removes the worktree
+- MUST order spawn: resolve vars → `pre_spawn_hook` → worktree add → `pre_runtime_hook` → compose prompt → launch runtime (so a `pre_runtime_hook`-generated layer file is composed in)
+- MUST support `.roles.<role>.runtime_overrides` (same shape as a runtime record) overriding any runtime attribute for that role: scalars/lists replace, maps (`extra_env`) shallow-merge; this subsumes per-role model (`runtime_overrides.default_model`) and hooks. A new runtime's `--bin` defaults to the runtime name. (Named reusable profiles, and role autostart, are deferred.)
 - MUST compose the system prompt and write it before handing a path to the runtime adapter.
 - MUST compose by plain concatenation of the configured layer files (default order user → city → role → rig/repo), blank-line joined, no templating or interpolation.
-- MUST resolve the role layer to the fixed filename `roles/<role>/agents.md`; other files in the role dir are never auto-included.
+- MUST resolve the role layer to `<roles-dir>/<role>/agents.md` (`<roles-dir>` = `--roles-dir` or `<city-dir>/roles`); other files in the role dir are never auto-included.
+- MUST resolve `.layers` names to files: built-ins by convention (user/city/role/repo), and a custom or relocated layer from a `.layer_files` entry `{name, path, relative_to?}` — `path` absolute as-is, else resolved against `relative_to` (`worktree`/`city_dir`/`role_dir`/`home`/`cwd`), which is required only for a relative `path`.
 - MUST skip absent layer files silently; `--dry-run` lists each layer path and whether it resolved.
 - SHOULD read the rig/repo layer from the worktree content (it versions with the branch), never from the main checkout.
-- MUST resolve the spawn model per-runtime: precedence `--model` > `.roles.<role>.model` > `.runtimes.<rt>.default_model` > the runtime's built-in default; a `<runtime>:<model>` tuple selects/validates the runtime and the id is passed through (no top-level alias map, no known-set list, no model-unknown error)
+- MUST treat role worktree retention as `keep_worktree` (default false → removed on close/kill; true → kept); there is no separate `ephemeral`/`persistent` key.
+- MUST resolve the spawn model per-runtime: precedence `--model` > `.roles.<role>.runtime_overrides.default_model` > `.runtimes.<rt>.default_model` > the runtime's built-in default; a `<runtime>:<model>` tuple selects/validates the runtime and the id is passed through (no top-level alias map, no known-set list, no model-unknown error)
 - MUST allow env cli and config overrides, config overrides should follow a precedence order preferring more specific over less
 - SHOULD best-effort remove a partially-created worktree when spawn aborts after worktree-add
 - MUST support `--dry-run` that prints the full plan (example: worktree add, tmux, env,runtime,  model, first turn, prompt composition) and touches nothing
