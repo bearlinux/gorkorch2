@@ -1,0 +1,12 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://gorkorch/cities.schema.json",
+  "title": "gork city registry",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "cities": { "type": "array", "items": { "type": "string" } },
+    "default": { "type": "string" }
+  },
+  "required": ["cities"]
+}

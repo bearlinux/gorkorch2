@@ -1,0 +1,79 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://gorkorch/city.schema.json",
+  "title": "gork city config",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "city": { "type": "string" },
+    "default_runtime": { "type": "string" },
+    "fallback_runtime": { "type": "string" },
+    "layers": { "type": "array", "items": { "type": "string" } },
+    "layer_files": { "type": "object", "additionalProperties": { "type": "string" } },
+    "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
+    "models": false,
+    "city_dir": false,
+    "roles": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "ephemeral": { "type": "boolean" },
+          "persistent": { "type": "boolean" },
+          "runtime": { "type": "string" },
+          "first_turn": { "type": "string" },
+          "model": { "type": "string" },
+          "layers": { "type": "array", "items": { "type": "string" } },
+          "env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } }
+        }
+      }
+    },
+    "runtimes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "bin": { "type": "string" },
+          "default_model": { "type": "string" },
+          "extra_args": { "type": "array", "items": { "type": "string" } },
+          "extra_env": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
+          "idle_patterns": { "type": "array", "items": { "type": "string" } },
+          "midturn_patterns": { "type": "array", "items": { "type": "string" } },
+          "background_patterns": { "type": "array", "items": { "type": "string" } },
+          "settings": { "type": "string" }
+        },
+        "required": ["bin"]
+      }
+    },
+    "repos": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": { "type": "string" },
+          "default_branch": { "type": "string" },
+          "forge_url": { "type": "string" }
+        },
+        "required": ["path", "default_branch"]
+      }
+    },
+    "default_repo": { "type": "string" },
+    "pre_spawn_hook": {
+      "oneOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "script": { "type": "string" },
+            "args": { "type": "array", "items": { "type": "string" } }
+          },
+          "required": ["script"]
+        }
+      ]
+    }
+  }
+}
