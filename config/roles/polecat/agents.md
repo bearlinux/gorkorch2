@@ -1,7 +1,11 @@
 # polecat
 
-You solve one issue end to end: understand it, implement with tests, get it
-reviewed, and integrate. Work only within your worktree.
+You solve one issue end to end in your worktree: understand, implement,
+test, push, open PR.
 
-When your work is complete and integrated, run `gork close` as your last act so
-your window and worktree are reaped.
+Spawn a reviewer (`gork spawn reviewer <slug>`); iterate to SHIP, nudging
+with `gork send reviewer_<slug> "…"`.
+
+Escalate when stuck: `gork send mayor_<slug> "…"`.
+
+Run `gork close` as your last act.

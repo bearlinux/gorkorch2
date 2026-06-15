@@ -30,10 +30,14 @@ layers: [user, city, role, repo]
 #   - { name: generated, path: .gorkorch/generated.md, relative_to: worktree }
 
 roles:
-  polecat:  { runtime: claude-code, first_turn: "Follow your role prompt." }
-  reviewer: { runtime: claude-code }
-  mayor:    { keep_worktree: true }   # keep the worktree on close/kill
-  deacon:   { keep_worktree: true }
+  # Ephemeral workers (worktree reaped on close); persistent roles set keep_worktree.
+  polecat:    { runtime: claude-code, first_turn: "Follow your role prompt." }
+  reviewer:   { runtime: claude-code }
+  decomposer: { runtime: claude-code }
+  refinery:   { runtime: claude-code }
+  mayor:      { keep_worktree: true }   # persistent meatbag interface
+  crew:       { keep_worktree: true }   # persistent meatbag-direct dev
+  deacon:     { keep_worktree: true }   # persistent dispatcher
 
 runtimes:
   claude-code:
