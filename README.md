@@ -62,7 +62,7 @@ bash impls/go/build.sh
 ln -s "$PWD/impls/go/gork" ~/.local/bin/gork
 
 # create a city, register a repo, then spawn an agent
-gork config city mycity --default-runtime claude-code
+gork config city mycity --city-dir ~/git/mycity --default-runtime claude-code
 gork config repo myrepo --path ~/git/myrepo --default
 gork spawn polecat fix-123
 ```
